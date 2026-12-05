@@ -151,6 +151,24 @@
         .city-list::-webkit-scrollbar { width: 4px; }
         .city-list::-webkit-scrollbar-track { background: transparent; }
         .city-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+        .paywall-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(4px); }
+        .paywall { background: var(--card); border-radius: 20px; max-width: 380px; width: 100%; padding: 32px 24px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
+        .paywall-icon { font-size: 48px; margin-bottom: 12px; }
+        .paywall-title { font-family: var(--font-display); font-weight: 700; font-size: 22px; color: var(--text); margin-bottom: 8px; }
+        .paywall-text { font-size: 14px; color: var(--text-secondary); line-height: 1.5; margin-bottom: 20px; }
+        .paywall-price { display: flex; align-items: baseline; justify-content: center; gap: 4px; margin-bottom: 20px; }
+        .paywall-amount { font-family: var(--font-display); font-weight: 800; font-size: 42px; color: var(--primary); }
+        .paywall-period { font-size: 16px; color: var(--text-secondary); font-weight: 500; }
+        .paywall-btn { display: block; width: 100%; padding: 16px; border: none; border-radius: var(--radius-sm); background: var(--primary); color: #fff; font-family: var(--font-display); font-size: 16px; font-weight: 700; cursor: pointer; transition: background 0.15s, transform 0.1s; text-decoration: none; }
+        .paywall-btn:hover { background: var(--primary-hover); }
+        .paywall-btn:active { transform: scale(0.97); }
+        .paywall-features { list-style: none; text-align: left; margin: 0 0 24px; padding: 0; }
+        .paywall-features li { padding: 8px 0; font-size: 14px; color: var(--text); display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--divider); }
+        .paywall-features li:last-child { border-bottom: none; }
+        .paywall-check { color: var(--primary); font-weight: 700; font-size: 16px; }
+        .paywall-dismiss { margin-top: 12px; font-size: 13px; color: var(--text-muted); cursor: pointer; border: none; background: none; font-family: var(--font-body); }
+        .paywall-dismiss:hover { color: var(--text-secondary); }
+        .trial-badge { background: var(--primary-light); color: var(--primary); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 20px; display: inline-flex; align-items: center; gap: 4px; }
     </style>
 </head>
 <body>
@@ -200,6 +218,54 @@
     const urlParams = new URLSearchParams(window.location.search);
     const referrer = urlParams.get('ref');
 
+    const FREE_SCANS = 3;
+    const SUBSCRIBE_URL = '#subscribe';
+
+    function getScanCount() {
+        try { return parseInt(localStorage.getItem('gw_scans') || '0', 10); } catch(e) { return 0; }
+    }
+    function incrementScan() {
+        try { const c = getScanCount() + 1; localStorage.setItem('gw_scans', c.toString()); return c; } catch(e) { return 1; }
+    }
+    function isPaid() {
+        try { return localStorage.getItem('gw_paid') === '1'; } catch(e) { return false; }
+    }
+    function scansRemaining() { return Math.max(0, FREE_SCANS - getScanCount()); }
+
+    function showPaywall() {
+        let pw = document.getElementById('paywall-container');
+        if (pw) return;
+        pw = document.createElement('div');
+        pw.id = 'paywall-container';
+        pw.innerHTML = `
+            <div class="paywall-overlay" onclick="if(event.target===this)dismissPaywall()">
+                <div class="paywall">
+                    <div class="paywall-icon">&#9992;&#65039;</div>
+                    <div class="paywall-title">You&rsquo;ve used your free scans!</div>
+                    <div class="paywall-text">Subscribe to get unlimited GoWild flight scanning across all cities, every day.</div>
+                    <div class="paywall-price">
+                        <span class="paywall-amount">$16</span>
+                        <span class="paywall-period">/month</span>
+                    </div>
+                    <ul class="paywall-features">
+                        <li><span class="paywall-check">&#10003;</span> Unlimited daily flight scans</li>
+                        <li><span class="paywall-check">&#10003;</span> All 50+ departure cities</li>
+                        <li><span class="paywall-check">&#10003;</span> Real-time GoWild fare alerts</li>
+                        <li><span class="paywall-check">&#10003;</span> Today &amp; tomorrow flights</li>
+                        <li><span class="paywall-check">&#10003;</span> Cancel anytime</li>
+                    </ul>
+                    <a class="paywall-btn" href="${SUBSCRIBE_URL}">Subscribe &mdash; $16/mo</a>
+                    <button class="paywall-dismiss" onclick="dismissPaywall()">Maybe later</button>
+                </div>
+            </div>`;
+        document.body.appendChild(pw);
+    }
+
+    function dismissPaywall() {
+        const pw = document.getElementById('paywall-container');
+        if (pw) pw.remove();
+    }
+
     function getCityInfo(code) {
         return CITIES.find(c => c.code === code) || { code, city: code, state: '' };
     }
@@ -240,7 +306,12 @@
     };
 
     async function loadFlights() {
+        if (!isPaid() && getScanCount() >= FREE_SCANS) {
+            showPaywall();
+            return;
+        }
         if (state.abortController) state.abortController.abort();
+        if (!isPaid()) incrementScan();
         state.flights = [];
         state.loading = true;
         state.scanning = false;
@@ -365,16 +436,16 @@
                     <div class="status-dot" ${!state.scanning && state.flights.length === 0 ? 'style="background:#94A5A1;animation:none"' : ''}></div>
                     <span><span class="flight-count">${state.flights.length} deal${state.flights.length !== 1 ? 's' : ''}</span> found</span>
                 </div>
-                <span>Updated ${timeAgo(state.lastChecked)}</span>
+                <span>${!isPaid() ? `<span class="trial-badge">&#9889; ${scansRemaining()} free scan${scansRemaining()!==1?'s':''} left</span>` : ''}</span>
             </div>
             ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Checking flights from ${state.origin.code}...</div></div>` : !state.scanning && state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">No GoWild flights found</div><div class="empty-text">${state.apiError || 'Try a different departure city or check back later.'}</div></div>` : ''}
-            <div class="cta-bottom">
+            ${isPaid() ? '' : `<div class="cta-bottom">
                 <div class="cta-text">
-                    <div class="cta-label">Don&rsquo;t have GoWild?</div>
-                    <div class="cta-sub">Fly unlimited from $399/yr</div>
+                    <div class="cta-label">Unlimited flight scans</div>
+                    <div class="cta-sub">All cities, every day &mdash; $16/mo</div>
                 </div>
-                <a class="cta-btn" href="${REFERRAL_URL}" target="_blank" rel="noopener">Get the Pass</a>
-            </div>
+                <a class="cta-btn" href="${SUBSCRIBE_URL}" onclick="event.preventDefault();showPaywall()">Subscribe</a>
+            </div>`}
             ${state.flights.length > 0 ? `<div class="flights-container">${state.flights.map(f => {
                 const destInfo = getCityInfo(f.destination);
                 const dep = parseTime(f.departure_time);
