@@ -1,0 +1,181 @@
+"""
+SQLite-backed cache for GoWild flight scan results.
+Stores flights with TTL so stale data expires automatically.
+"""
+
+import sqlite3
+import json
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent / "gowild_cache.db"
+CACHE_TTL_MINUTES = 10
+
+
+class FlightCache:
+    def __init__(self, db_path: str = str(DB_PATH)):
+        self._db_path = db_path
+        self._local = threading.local()
+        self._init_db()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        if not hasattr(self._local, "conn") or self._local.conn is None:
+            self._local.conn = sqlite3.connect(self._db_path)
+            self._local.conn.row_factory = sqlite3.Row
+        return self._local.conn
+
+    def _init_db(self):
+        conn = self._get_conn()
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS flights (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origin TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                date TEXT NOT NULL,
+                flight_number TEXT,
+                departure_time TEXT,
+                arrival_time TEXT,
+                departure_utc TEXT,
+                arrival_utc TEXT,
+                duration TEXT,
+                stops INTEGER DEFAULT 0,
+                stops_text TEXT DEFAULT 'Nonstop',
+                gowild_fare REAL,
+                standard_fare REAL,
+                economy_fare REAL,
+                seats_remaining INTEGER,
+                is_next_day INTEGER DEFAULT 0,
+                scanned_at TEXT NOT NULL,
+                UNIQUE(origin, destination, date, flight_number)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_origin_date
+                ON flights(origin, date);
+
+            CREATE TABLE IF NOT EXISTS scan_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origin TEXT NOT NULL,
+                destination TEXT,
+                date TEXT NOT NULL,
+                scanned_at TEXT NOT NULL,
+                flight_count INTEGER DEFAULT 0,
+                UNIQUE(origin, destination, date)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scan_origin
+                ON scan_log(origin, scanned_at);
+        """)
+        conn.commit()
+
+    def store_flights(self, flights: list[dict]):
+        """Store a batch of scanned flights, replacing old data."""
+        if not flights:
+            return
+        conn = self._get_conn()
+        now = datetime.utcnow().isoformat() + "Z"
+
+        for f in flights:
+            conn.execute("""
+                INSERT INTO flights
+                    (origin, destination, date, flight_number, departure_time,
+                     arrival_time, departure_utc, arrival_utc, duration, stops,
+                     stops_text, gowild_fare, standard_fare, economy_fare,
+                     seats_remaining, is_next_day, scanned_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(origin, destination, date, flight_number)
+                DO UPDATE SET
+                    departure_time=excluded.departure_time,
+                    arrival_time=excluded.arrival_time,
+                    departure_utc=excluded.departure_utc,
+                    arrival_utc=excluded.arrival_utc,
+                    duration=excluded.duration,
+                    stops=excluded.stops,
+                    stops_text=excluded.stops_text,
+                    gowild_fare=excluded.gowild_fare,
+                    standard_fare=excluded.standard_fare,
+                    economy_fare=excluded.economy_fare,
+                    seats_remaining=excluded.seats_remaining,
+                    is_next_day=excluded.is_next_day,
+                    scanned_at=excluded.scanned_at
+            """, (
+                f["origin"], f["destination"], f["date"],
+                f["flight_number"], f["departure_time"],
+                f["arrival_time"], f.get("departure_utc", ""),
+                f.get("arrival_utc", ""), f["duration"],
+                f["stops"], f["stops_text"], f["gowild_fare"],
+                f.get("standard_fare", 0), f.get("economy_fare", 0),
+                f.get("seats_remaining"), int(f.get("is_next_day", False)),
+                f.get("scanned_at", now),
+            ))
+
+        # Update scan log
+        origins_dates = set()
+        for f in flights:
+            key = (f["origin"], f["destination"], f["date"])
+            origins_dates.add(key)
+
+        for origin, dest, date in origins_dates:
+            count = sum(
+                1 for f in flights
+                if f["origin"] == origin and f["destination"] == dest and f["date"] == date
+            )
+            conn.execute("""
+                INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(origin, destination, date)
+                DO UPDATE SET scanned_at=excluded.scanned_at, flight_count=excluded.flight_count
+            """, (origin, dest, date, now, count))
+
+        conn.commit()
+
+    def get_flights(
+        self, origin: str, date: str | None = None, max_age_minutes: int = CACHE_TTL_MINUTES
+    ) -> list[dict]:
+        """Get cached GoWild flights from an origin, optionally filtered by date."""
+        conn = self._get_conn()
+        cutoff = (datetime.utcnow() - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
+
+        if date:
+            rows = conn.execute("""
+                SELECT * FROM flights
+                WHERE origin = ? AND date = ? AND scanned_at > ?
+                ORDER BY departure_time
+            """, (origin, date, cutoff)).fetchall()
+        else:
+            rows = conn.execute("""
+                SELECT * FROM flights
+                WHERE origin = ? AND scanned_at > ?
+                ORDER BY date, departure_time
+            """, (origin, cutoff)).fetchall()
+
+        return [dict(r) for r in rows]
+
+    def get_all_origins(self) -> list[dict]:
+        """Get list of all origins with their latest scan info."""
+        conn = self._get_conn()
+        rows = conn.execute("""
+            SELECT origin, MAX(scanned_at) as last_scan, SUM(flight_count) as total_flights
+            FROM scan_log
+            GROUP BY origin
+            ORDER BY last_scan DESC
+        """).fetchall()
+        return [dict(r) for r in rows]
+
+    def is_stale(self, origin: str, date: str, max_age_minutes: int = CACHE_TTL_MINUTES) -> bool:
+        """Check if cached data for an origin+date is stale or missing."""
+        conn = self._get_conn()
+        cutoff = (datetime.utcnow() - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
+        row = conn.execute("""
+            SELECT COUNT(*) as cnt FROM scan_log
+            WHERE origin = ? AND date = ? AND scanned_at > ?
+        """, (origin, date, cutoff)).fetchone()
+        return row["cnt"] == 0
+
+    def cleanup(self, max_age_hours: int = 24):
+        """Remove old cached data."""
+        conn = self._get_conn()
+        cutoff = (datetime.utcnow() - timedelta(hours=max_age_hours)).isoformat() + "Z"
+        conn.execute("DELETE FROM flights WHERE scanned_at < ?", (cutoff,))
+        conn.execute("DELETE FROM scan_log WHERE scanned_at < ?", (cutoff,))
+        conn.commit()

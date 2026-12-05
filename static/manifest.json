@@ -1,0 +1,40 @@
+{
+  "name": "GoWild Scanner",
+  "short_name": "GoWild",
+  "description": "Find Frontier Airlines GoWild pass flights at $15.41",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#00743E",
+  "theme_color": "#00743E",
+  "orientation": "portrait",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["travel"],
+  "screenshots": [],
+  "prefer_related_applications": false
+}

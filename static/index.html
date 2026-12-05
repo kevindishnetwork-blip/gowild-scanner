@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>GoWild Scanner</title>
+    <link rel="manifest" href="/static/manifest.json">
+    <meta name="theme-color" content="#00743E">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="GoWild">
+    <link rel="apple-touch-icon" href="/static/icon-192.png">
+    <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+    <meta name="description" content="Find Frontier Airlines GoWild pass flights at $15.41">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #00743E;
+            --primary-hover: #005C31;
+            --primary-light: #E5F3EC;
+            --primary-ultra-light: #F2F9F5;
+            --accent: #F26722;
+            --accent-light: #FFF3EB;
+            --surface: #F4F7F6;
+            --card: #FFFFFF;
+            --text: #152220;
+            --text-secondary: #5B6E6B;
+            --text-muted: #94A5A1;
+            --border: #DDE5E3;
+            --divider: #EEF2F1;
+            --shadow: 0 1px 3px rgba(0,40,20,0.06), 0 1px 2px rgba(0,40,20,0.04);
+            --shadow-lg: 0 4px 12px rgba(0,40,20,0.08), 0 2px 4px rgba(0,40,20,0.04);
+            --radius: 14px;
+            --radius-sm: 10px;
+            --font-display: 'Outfit', system-ui, sans-serif;
+            --font-body: 'DM Sans', system-ui, sans-serif;
+            color-scheme: light;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) {
+                --primary: #2DB96E; --primary-hover: #25A35E; --primary-light: #0F2A1C;
+                --primary-ultra-light: #0C1F15; --accent: #FF8347; --accent-light: #2A1A0F;
+                --surface: #0A1210; --card: #141F1C; --text: #E5EDEB;
+                --text-secondary: #8FA39F; --text-muted: #566E6A; --border: #233230;
+                --divider: #1A2826;
+                --shadow: 0 1px 3px rgba(0,0,0,0.2), 0 1px 2px rgba(0,0,0,0.15);
+                --shadow-lg: 0 4px 12px rgba(0,0,0,0.25), 0 2px 4px rgba(0,0,0,0.15);
+                color-scheme: dark;
+            }
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { height: 100%; background: var(--surface); color: var(--text); font-family: var(--font-body); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+        .app { max-width: 430px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; position: relative; }
+        .header { background: var(--primary); color: #fff; padding: env(safe-area-inset-top, 0) 20px 0; position: sticky; top: 0; z-index: 100; }
+        .header-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 0 12px; }
+        .logo { display: flex; align-items: center; gap: 10px; }
+        .logo-icon { width: 34px; height: 34px; background: rgba(255,255,255,0.2); border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
+        .logo-text { font-family: var(--font-display); font-weight: 700; font-size: 20px; letter-spacing: -0.3px; }
+        .header-actions { display: flex; gap: 8px; }
+        .header-btn { background: rgba(255,255,255,0.15); border: none; color: #fff; width: 38px; height: 38px; border-radius: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background 0.15s; }
+        .header-btn:hover { background: rgba(255,255,255,0.25); }
+        .header-btn:active { transform: scale(0.95); }
+        .header-btn svg { width: 20px; height: 20px; }
+        .city-selector { background: rgba(255,255,255,0.12); border-radius: var(--radius-sm); padding: 14px 16px; margin: 0 0 16px; cursor: pointer; transition: background 0.15s; display: flex; align-items: center; gap: 12px; }
+        .city-selector:hover { background: rgba(255,255,255,0.18); }
+        .city-selector-icon { width: 40px; height: 40px; background: rgba(255,255,255,0.15); border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .city-selector-icon svg { width: 20px; height: 20px; color: #fff; }
+        .city-selector-text { flex: 1; min-width: 0; }
+        .city-selector-label { font-size: 12px; opacity: 0.7; font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
+        .city-selector-value { font-family: var(--font-display); font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .city-selector-arrow { opacity: 0.5; flex-shrink: 0; }
+        .date-tabs { display: flex; gap: 6px; padding: 0 0 16px; }
+        .date-tab { flex: 1; background: rgba(255,255,255,0.1); border: 2px solid transparent; color: rgba(255,255,255,0.75); border-radius: var(--radius-sm); padding: 10px 12px; cursor: pointer; font-family: var(--font-body); font-size: 14px; font-weight: 500; text-align: center; transition: all 0.2s; }
+        .date-tab.active { background: rgba(255,255,255,0.2); border-color: rgba(255,255,255,0.3); color: #fff; font-weight: 600; }
+        .date-tab:hover:not(.active) { background: rgba(255,255,255,0.15); }
+        .date-tab-day { display: block; font-size: 12px; opacity: 0.7; margin-bottom: 2px; }
+        .gowild-banner { background: var(--accent-light); border-left: 3px solid var(--accent); margin: 12px 16px 0; padding: 10px 14px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; }
+        .gowild-banner strong { color: var(--accent); }
+        .status-bar { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; font-size: 13px; color: var(--text-secondary); }
+        .status-left { display: flex; align-items: center; gap: 6px; }
+        .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #22C55E; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+        .flight-count { font-weight: 600; color: var(--text); }
+        .flights-container { flex: 1; padding: 0 16px 100px; display: flex; flex-direction: column; gap: 10px; }
+        .flight-card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); border: 1px solid var(--border); overflow: hidden; transition: transform 0.15s, box-shadow 0.15s; }
+        .flight-card:active { transform: scale(0.985); }
+        .flight-card-inner { padding: 16px 18px; }
+        .flight-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+        .flight-destination { font-family: var(--font-display); font-size: 17px; font-weight: 600; color: var(--text); }
+        .flight-price-badge { background: var(--primary-light); color: var(--primary); font-family: var(--font-display); font-weight: 700; font-size: 15px; padding: 5px 12px; border-radius: 20px; }
+        .flight-route { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+        .flight-time-block { text-align: center; min-width: 54px; }
+        .flight-time { font-family: var(--font-display); font-weight: 600; font-size: 20px; color: var(--text); font-variant-numeric: tabular-nums; }
+        .flight-code { font-size: 12px; color: var(--text-muted); font-weight: 500; margin-top: 2px; }
+        .flight-line { flex: 1; display: flex; align-items: center; position: relative; height: 24px; }
+        .flight-line-track { width: 100%; height: 2px; background: var(--divider); border-radius: 1px; position: relative; }
+        .flight-line-track::before, .flight-line-track::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; border: 2px solid var(--primary); background: var(--card); top: 50%; transform: translateY(-50%); }
+        .flight-line-track::before { left: -3px; }
+        .flight-line-track::after { right: -3px; }
+        .flight-line-plane { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--primary); font-size: 14px; background: var(--card); padding: 0 4px; }
+        .flight-duration { position: absolute; bottom: -14px; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+        .flight-meta { display: flex; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--divider); margin-top: 4px; }
+        .flight-info { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--text-secondary); }
+        .flight-info-item { display: flex; align-items: center; gap: 4px; }
+        .book-btn { background: var(--primary); color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-family: var(--font-body); font-size: 13px; font-weight: 600; cursor: pointer; transition: background 0.15s, transform 0.1s; white-space: nowrap; }
+        .book-btn:hover { background: var(--primary-hover); }
+        .book-btn:active { transform: scale(0.96); }
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 200; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+        .modal-overlay.open { opacity: 1; pointer-events: auto; }
+        .modal { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%) translateY(100%); width: 100%; max-width: 430px; max-height: 85vh; background: var(--card); border-radius: 20px 20px 0 0; z-index: 201; transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1); display: flex; flex-direction: column; }
+        .modal-overlay.open + .modal, .modal.open { transform: translateX(-50%) translateY(0); }
+        .modal-handle { width: 36px; height: 4px; background: var(--border); border-radius: 2px; margin: 10px auto 0; }
+        .modal-header { padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; }
+        .modal-title { font-family: var(--font-display); font-weight: 600; font-size: 18px; }
+        .modal-close { background: var(--surface); border: none; width: 32px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--text-secondary); }
+        .modal-search { margin: 0 20px 12px; position: relative; }
+        .modal-search input { width: 100%; padding: 12px 16px 12px 42px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--font-body); font-size: 15px; background: var(--surface); color: var(--text); outline: none; transition: border-color 0.15s; }
+        .modal-search input:focus { border-color: var(--primary); }
+        .modal-search input::placeholder { color: var(--text-muted); }
+        .modal-search svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--text-muted); }
+        .city-list { flex: 1; overflow-y: auto; padding: 0 8px 40px; }
+        .city-group-label { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.8px; padding: 12px 12px 6px; }
+        .city-item { display: flex; align-items: center; gap: 14px; padding: 13px 12px; border-radius: var(--radius-sm); cursor: pointer; transition: background 0.1s; }
+        .city-item:hover { background: var(--primary-ultra-light); }
+        .city-item-code { width: 48px; height: 48px; background: var(--primary-light); color: var(--primary); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-family: var(--font-display); font-weight: 700; font-size: 14px; flex-shrink: 0; }
+        .city-item-info { flex: 1; }
+        .city-item-name { font-weight: 600; font-size: 15px; color: var(--text); }
+        .city-item-region { font-size: 13px; color: var(--text-muted); }
+        .install-banner { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--accent-light); border-bottom: 1px solid var(--border); font-size: 14px; }
+        .install-banner span { flex: 1; color: var(--text); font-weight: 500; }
+        .install-banner button { padding: 6px 16px; border-radius: 8px; border: none; background: var(--primary); color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; font-family: var(--font-body); }
+        .empty-state { text-align: center; padding: 60px 32px; }
+        .empty-icon { font-size: 48px; margin-bottom: 16px; }
+        .empty-title { font-family: var(--font-display); font-weight: 600; font-size: 18px; margin-bottom: 6px; }
+        .empty-text { color: var(--text-secondary); font-size: 14px; }
+        .loading-container { padding: 40px 20px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+        .spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .loading-text { color: var(--text-secondary); font-size: 14px; }
+        .nonstop-badge { font-size: 11px; font-weight: 600; color: var(--primary); background: var(--primary-light); padding: 2px 8px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.3px; }
+        .city-list::-webkit-scrollbar { width: 4px; }
+        .city-list::-webkit-scrollbar-track { background: transparent; }
+        .city-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    </style>
+</head>
+<body>
+    <div class="app" id="app"></div>
+    <script>
+    const CITIES = [
+        { code: 'DEN', city: 'Denver', state: 'CO', popular: true },
+        { code: 'LAX', city: 'Los Angeles', state: 'CA', popular: true },
+        { code: 'LAS', city: 'Las Vegas', state: 'NV', popular: true },
+        { code: 'MCO', city: 'Orlando', state: 'FL', popular: true },
+        { code: 'ATL', city: 'Atlanta', state: 'GA', popular: true },
+        { code: 'PHX', city: 'Phoenix', state: 'AZ', popular: true },
+        { code: 'MIA', city: 'Miami', state: 'FL', popular: true },
+        { code: 'DFW', city: 'Dallas/Fort Worth', state: 'TX', popular: true },
+        { code: 'ORD', city: "Chicago O'Hare", state: 'IL', popular: true },
+        { code: 'IAH', city: 'Houston', state: 'TX', popular: true },
+        { code: 'SFO', city: 'San Francisco', state: 'CA', popular: true },
+        { code: 'SEA', city: 'Seattle', state: 'WA', popular: true },
+        { code: 'EWR', city: 'Newark', state: 'NJ', popular: true },
+        { code: 'BOS', city: 'Boston', state: 'MA', popular: true },
+        { code: 'DCA', city: 'Washington Reagan', state: 'DC', popular: true },
+        { code: 'TPA', city: 'Tampa', state: 'FL', popular: true },
+        { code: 'ABQ', city: 'Albuquerque', state: 'NM' }, { code: 'ALB', city: 'Albany', state: 'NY' },
+        { code: 'ANC', city: 'Anchorage', state: 'AK' }, { code: 'AUA', city: 'Aruba', state: 'AW' },
+        { code: 'AUS', city: 'Austin', state: 'TX' }, { code: 'BDL', city: 'Hartford', state: 'CT' },
+        { code: 'BNA', city: 'Nashville', state: 'TN' }, { code: 'BOI', city: 'Boise', state: 'ID' },
+        { code: 'BUF', city: 'Buffalo', state: 'NY' }, { code: 'BWI', city: 'Baltimore', state: 'MD' },
+        { code: 'CHS', city: 'Charleston', state: 'SC' }, { code: 'CLE', city: 'Cleveland', state: 'OH' },
+        { code: 'CLT', city: 'Charlotte', state: 'NC' }, { code: 'CMH', city: 'Columbus', state: 'OH' },
+        { code: 'CUN', city: 'Cancun', state: 'MX' }, { code: 'CVG', city: 'Cincinnati', state: 'OH' },
+        { code: 'DTW', city: 'Detroit', state: 'MI' }, { code: 'FLL', city: 'Fort Lauderdale', state: 'FL' },
+        { code: 'IND', city: 'Indianapolis', state: 'IN' }, { code: 'JAX', city: 'Jacksonville', state: 'FL' },
+        { code: 'MCI', city: 'Kansas City', state: 'MO' }, { code: 'MKE', city: 'Milwaukee', state: 'WI' },
+        { code: 'MSP', city: 'Minneapolis', state: 'MN' }, { code: 'MSY', city: 'New Orleans', state: 'LA' },
+        { code: 'OAK', city: 'Oakland', state: 'CA' }, { code: 'ONT', city: 'Ontario', state: 'CA' },
+        { code: 'PBI', city: 'West Palm Beach', state: 'FL' }, { code: 'PDX', city: 'Portland', state: 'OR' },
+        { code: 'PHL', city: 'Philadelphia', state: 'PA' }, { code: 'PIT', city: 'Pittsburgh', state: 'PA' },
+        { code: 'RDU', city: 'Raleigh', state: 'NC' }, { code: 'RSW', city: 'Fort Myers', state: 'FL' },
+        { code: 'SAN', city: 'San Diego', state: 'CA' }, { code: 'SAV', city: 'Savannah', state: 'GA' },
+        { code: 'SJU', city: 'San Juan', state: 'PR' }, { code: 'SLC', city: 'Salt Lake City', state: 'UT' },
+        { code: 'SMF', city: 'Sacramento', state: 'CA' }, { code: 'SNA', city: 'Orange County', state: 'CA' },
+        { code: 'STL', city: 'St. Louis', state: 'MO' },
+    ];
+
+    const API_BASE = '';
+
+    function getCityInfo(code) {
+        return CITIES.find(c => c.code === code) || { code, city: code, state: '' };
+    }
+
+    function parseTime(timeStr) {
+        if (!timeStr) return { time: '--:--', period: '' };
+        const m = timeStr.match(/(\d+:\d+)\s*(AM|PM)/i);
+        if (m) return { time: m[1], period: m[2].toUpperCase() };
+        return { time: timeStr, period: '' };
+    }
+
+    function getDateStr(tab) {
+        const d = tab === 'today' ? today : tomorrow;
+        const y = d.getFullYear();
+        const mo = String(d.getMonth() + 1).padStart(2, '0');
+        const dy = String(d.getDate()).padStart(2, '0');
+        return `${y}-${mo}-${dy}`;
+    }
+
+    const today = new Date();
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const dayNames = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    function formatDate(d) { return `${dayNames[d.getDay()]}, ${monthNames[d.getMonth()]} ${d.getDate()}`; }
+
+    let state = {
+        origin: CITIES[0],
+        activeTab: 'today',
+        flights: [],
+        modalOpen: false,
+        loading: false,
+        scanning: false,
+        scanProgress: { current: 0, total: 0, destination: '' },
+        lastChecked: null,
+        apiError: null,
+        abortController: null,
+    };
+
+    async function loadFlights() {
+        if (state.abortController) state.abortController.abort();
+        state.flights = [];
+        state.loading = true;
+        state.scanning = false;
+        state.apiError = null;
+        render();
+
+        const dateStr = getDateStr(state.activeTab);
+
+        try {
+            const resp = await fetch(`${API_BASE}/api/flights?origin=${state.origin.code}&date=${dateStr}`);
+            if (resp.ok) {
+                const data = await resp.json();
+                if (data.flights && data.flights.length > 0) {
+                    state.flights = data.flights;
+                    state.loading = false;
+                    state.lastChecked = new Date();
+                    render();
+                    if (!data.cached) startStreamingScan(dateStr);
+                    return;
+                }
+            }
+        } catch (e) {}
+
+        state.loading = false;
+        render();
+        startStreamingScan(dateStr);
+    }
+
+    async function startStreamingScan(dateStr) {
+        state.scanning = true;
+        state.scanProgress = { current: 0, total: 0, destination: '' };
+        render();
+        state.abortController = new AbortController();
+        try {
+            const resp = await fetch(
+                `${API_BASE}/api/scan-all?origin=${state.origin.code}&date=${dateStr}&limit=10`,
+                { signal: state.abortController.signal }
+            );
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    try { handleStreamMsg(JSON.parse(line)); } catch (e) {}
+                }
+            }
+            if (buffer.trim()) { try { handleStreamMsg(JSON.parse(buffer)); } catch (e) {} }
+        } catch (e) {
+            if (e.name !== 'AbortError') {
+                state.apiError = 'Backend not reachable. Start the scanner server on localhost:8000.';
+                render();
+            }
+        }
+        state.scanning = false;
+        state.lastChecked = new Date();
+        state.abortController = null;
+        render();
+    }
+
+    function handleStreamMsg(msg) {
+        if (msg.type === 'start') {
+            state.scanProgress.total = msg.total_destinations;
+        } else if (msg.type === 'scanning') {
+            state.scanProgress.current = msg.progress;
+            state.scanProgress.destination = msg.destination;
+            render();
+        } else if (msg.type === 'flights') {
+            state.flights = state.flights.concat(msg.flights);
+            state.flights.sort((a, b) => (a.departure_time || '').localeCompare(b.departure_time || ''));
+            render();
+        } else if (msg.type === 'done') {
+            state.lastChecked = new Date();
+        }
+    }
+
+    function timeAgo(date) {
+        if (!date) return 'never';
+        const mins = Math.floor((new Date() - date) / 60000);
+        if (mins < 1) return 'just now';
+        if (mins === 1) return '1 min ago';
+        return `${mins} min ago`;
+    }
+
+    function render() {
+        const app = document.getElementById('app');
+        app.innerHTML = `
+            <div class="header">
+                <div class="header-top">
+                    <div class="logo">
+                        <div class="logo-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg></div>
+                        <span class="logo-text">GoWild Scanner</span>
+                    </div>
+                    <div class="header-actions">
+                        <button class="header-btn" onclick="loadFlights()" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg></button>
+                    </div>
+                </div>
+                <div class="city-selector" onclick="openModal()">
+                    <div class="city-selector-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/><path d="M2 12h20"/></svg></div>
+                    <div class="city-selector-text">
+                        <div class="city-selector-label">Departing from</div>
+                        <div class="city-selector-value">${state.origin.city} (${state.origin.code})</div>
+                    </div>
+                    <div class="city-selector-arrow"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
+                </div>
+                <div class="date-tabs">
+                    <button class="date-tab ${state.activeTab === 'today' ? 'active' : ''}" onclick="setTab('today')"><span class="date-tab-day">Today</span>${formatDate(today)}</button>
+                    <button class="date-tab ${state.activeTab === 'tomorrow' ? 'active' : ''}" onclick="setTab('tomorrow')"><span class="date-tab-day">Tomorrow</span>${formatDate(tomorrow)}</button>
+                </div>
+            </div>
+            <div class="gowild-banner"><span>&#9889;</span><span>Showing only <strong>GoWild $15.41 fares</strong> &mdash; book on Frontier with your pass</span></div>
+            ${state.scanning ? `<div class="gowild-banner" style="border-left-color:var(--primary);margin-top:6px"><div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0"></div><span>Scanning ${state.scanProgress.destination}... (${state.scanProgress.current}/${state.scanProgress.total} cities)</span></div>` : ''}
+            <div class="status-bar">
+                <div class="status-left">
+                    <div class="status-dot" ${!state.scanning && state.flights.length === 0 ? 'style="background:#94A5A1;animation:none"' : ''}></div>
+                    <span><span class="flight-count">${state.flights.length} deal${state.flights.length !== 1 ? 's' : ''}</span> found</span>
+                </div>
+                <span>Updated ${timeAgo(state.lastChecked)}</span>
+            </div>
+            ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Checking flights from ${state.origin.code}...</div></div>` : !state.scanning && state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">No GoWild flights found</div><div class="empty-text">${state.apiError || 'Try a different departure city or check back later.'}</div></div>` : ''}
+            ${state.flights.length > 0 ? `<div class="flights-container">${state.flights.map(f => {
+                const destInfo = getCityInfo(f.destination);
+                const dep = parseTime(f.departure_time);
+                const arr = parseTime(f.arrival_time);
+                return `<div class="flight-card"><div class="flight-card-inner">
+                    <div class="flight-top"><div class="flight-destination">${destInfo.city}, ${destInfo.state}</div><div class="flight-price-badge">$${Number(f.gowild_fare).toFixed(2)}</div></div>
+                    <div class="flight-route">
+                        <div class="flight-time-block"><div class="flight-time">${dep.time}<span style="font-size:12px;font-weight:500;margin-left:1px">${dep.period}</span></div><div class="flight-code">${f.origin}</div></div>
+                        <div class="flight-line"><div class="flight-line-track"></div><div class="flight-line-plane">&#9992;&#65039;</div><div class="flight-duration">${f.duration || ''}</div></div>
+                        <div class="flight-time-block"><div class="flight-time">${arr.time}<span style="font-size:12px;font-weight:500;margin-left:1px">${arr.period}</span></div><div class="flight-code">${f.destination}</div></div>
+                    </div>
+                    <div class="flight-meta">
+                        <div class="flight-info"><span class="flight-info-item">${f.flight_number || ''}</span>${f.stops === 0 ? '<span class="nonstop-badge">Nonstop</span>' : '<span class="flight-info-item">' + (f.stops_text || f.stops + ' stop') + '</span>'}</div>
+                        <button class="book-btn" onclick="window.open('https://www.flyfrontier.com','_blank')">Book on Frontier</button>
+                    </div>
+                </div></div>`;
+            }).join('')}</div>` : ''}
+        `;
+    }
+
+    function setTab(tab) { state.activeTab = tab; loadFlights(); }
+    function openModal() { state.modalOpen = true; renderModal(); }
+    function closeModal() {
+        const overlay = document.getElementById('modal-overlay');
+        const modal = document.getElementById('modal');
+        if (overlay) overlay.classList.remove('open');
+        if (modal) modal.classList.remove('open');
+        setTimeout(() => { state.modalOpen = false; const el = document.getElementById('modal-container'); if (el) el.remove(); }, 300);
+    }
+    function renderModal() {
+        let container = document.getElementById('modal-container');
+        if (!container) { container = document.createElement('div'); container.id = 'modal-container'; document.body.appendChild(container); }
+        const popular = CITIES.filter(c => c.popular);
+        const others = CITIES.filter(c => !c.popular).sort((a,b) => a.city.localeCompare(b.city));
+        container.innerHTML = `
+            <div class="modal-overlay" id="modal-overlay" onclick="closeModal()"></div>
+            <div class="modal" id="modal">
+                <div class="modal-handle"></div>
+                <div class="modal-header"><div class="modal-title">Departure City</div><button class="modal-close" onclick="closeModal()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>
+                <div class="modal-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg><input type="text" id="city-search" placeholder="Search cities or airport codes..." oninput="filterCities(this.value)" autocomplete="off"></div>
+                <div class="city-list" id="city-list">
+                    <div class="city-group-label">Popular</div>${popular.map(c => cityItem(c)).join('')}
+                    <div class="city-group-label">All Cities</div>${others.map(c => cityItem(c)).join('')}
+                </div>
+            </div>`;
+        requestAnimationFrame(() => { document.getElementById('modal-overlay').classList.add('open'); document.getElementById('modal').classList.add('open'); setTimeout(() => document.getElementById('city-search').focus(), 350); });
+    }
+    function cityItem(c) { return `<div class="city-item" onclick="selectCity('${c.code}')"><div class="city-item-code">${c.code}</div><div class="city-item-info"><div class="city-item-name">${c.city}</div><div class="city-item-region">${c.state}</div></div></div>`; }
+    function selectCity(code) { state.origin = CITIES.find(c => c.code === code); closeModal(); setTimeout(loadFlights, 350); }
+    function filterCities(query) {
+        const q = query.toLowerCase().trim();
+        const list = document.getElementById('city-list');
+        if (!q) { const popular = CITIES.filter(c => c.popular); const others = CITIES.filter(c => !c.popular).sort((a,b) => a.city.localeCompare(b.city)); list.innerHTML = `<div class="city-group-label">Popular</div>${popular.map(c => cityItem(c)).join('')}<div class="city-group-label">All Cities</div>${others.map(c => cityItem(c)).join('')}`; return; }
+        const filtered = CITIES.filter(c => c.city.toLowerCase().includes(q) || c.code.toLowerCase().includes(q) || c.state.toLowerCase().includes(q));
+        list.innerHTML = filtered.length ? filtered.map(c => cityItem(c)).join('') : '<div class="empty-state"><div class="empty-text">No matching cities</div></div>';
+    }
+
+    loadFlights();
+    setInterval(() => { loadFlights(); }, 300000);
+    setInterval(() => { const el = document.querySelector('.status-bar span:last-child'); if (el) el.textContent = 'Updated ' + timeAgo(state.lastChecked); }, 60000);
+
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').then(reg => {
+            console.log('SW registered, scope:', reg.scope);
+        }).catch(err => console.log('SW registration failed:', err));
+    }
+
+    let deferredPrompt;
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        const banner = document.createElement('div');
+        banner.className = 'install-banner';
+        banner.innerHTML = '<span>Install GoWild Scanner for quick access</span><button onclick="installApp(this.parentElement)">Install</button><button onclick="this.parentElement.remove()" style="background:none;color:var(--text-secondary);font-size:18px;padding:4px 8px">&times;</button>';
+        document.querySelector('.app').prepend(banner);
+    });
+    window.installApp = async (banner) => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        if (banner) banner.remove();
+    };
+    </script>
+</body>
+</html>
