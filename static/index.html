@@ -242,19 +242,19 @@
                 <div class="paywall">
                     <div class="paywall-icon">&#9992;&#65039;</div>
                     <div class="paywall-title">You&rsquo;ve used your free scans!</div>
-                    <div class="paywall-text">Subscribe to get unlimited GoWild flight scanning across all cities, every day.</div>
+                    <div class="paywall-text">Get lifetime access to unlimited GoWild flight scanning across all cities, every day.</div>
                     <div class="paywall-price">
                         <span class="paywall-amount">$16</span>
-                        <span class="paywall-period">/month</span>
+                        <span class="paywall-period">one-time</span>
                     </div>
                     <ul class="paywall-features">
-                        <li><span class="paywall-check">&#10003;</span> Unlimited daily flight scans</li>
+                        <li><span class="paywall-check">&#10003;</span> Unlimited flight scans forever</li>
                         <li><span class="paywall-check">&#10003;</span> All 50+ departure cities</li>
                         <li><span class="paywall-check">&#10003;</span> Real-time GoWild fare alerts</li>
                         <li><span class="paywall-check">&#10003;</span> Today &amp; tomorrow flights</li>
-                        <li><span class="paywall-check">&#10003;</span> Cancel anytime</li>
+                        <li><span class="paywall-check">&#10003;</span> Pay once, use for life</li>
                     </ul>
-                    <a class="paywall-btn" href="${SUBSCRIBE_URL}">Subscribe &mdash; $16/mo</a>
+                    <a class="paywall-btn" href="${SUBSCRIBE_URL}">Get Lifetime Access &mdash; $16</a>
                     <button class="paywall-dismiss" onclick="dismissPaywall()">Maybe later</button>
                 </div>
             </div>`;
@@ -442,9 +442,9 @@
             ${isPaid() ? '' : `<div class="cta-bottom">
                 <div class="cta-text">
                     <div class="cta-label">Unlimited flight scans</div>
-                    <div class="cta-sub">All cities, every day &mdash; $16/mo</div>
+                    <div class="cta-sub">All cities, every day &mdash; $16 one-time</div>
                 </div>
-                <a class="cta-btn" href="${SUBSCRIBE_URL}" onclick="event.preventDefault();showPaywall()">Subscribe</a>
+                <a class="cta-btn" href="${SUBSCRIBE_URL}" onclick="event.preventDefault();showPaywall()">Get It &mdash; $16</a>
             </div>`}
             ${state.flights.length > 0 ? `<div class="flights-container">${state.flights.map(f => {
                 const destInfo = getCityInfo(f.destination);
