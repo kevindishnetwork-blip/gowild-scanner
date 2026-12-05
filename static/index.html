@@ -11,7 +11,7 @@
     <meta name="apple-mobile-web-app-title" content="GoWild">
     <link rel="apple-touch-icon" href="/static/icon-192.png">
     <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-    <meta name="description" content="Find Frontier Airlines GoWild pass flights at $15.41">
+    <meta name="description" content="Find Frontier Airlines GoWild pass flights for ~$16">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -357,8 +357,8 @@
                     <button class="date-tab ${state.activeTab === 'tomorrow' ? 'active' : ''}" onclick="setTab('tomorrow')"><span class="date-tab-day">Tomorrow</span>${formatDate(tomorrow)}</button>
                 </div>
             </div>
-            ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${referrer} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just $15.41 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
-            <div class="gowild-banner"><span>&#9889;</span><span>Showing only <strong>GoWild $15.41 fares</strong> &mdash; book on Frontier with your pass</span></div>
+            ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${referrer} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just ~$16 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
+            <div class="gowild-banner"><span>&#9889;</span><span>Showing only <strong>GoWild $16 fares</strong> &mdash; book on Frontier with your pass</span></div>
             ${state.scanning ? `<div class="gowild-banner" style="border-left-color:var(--primary);margin-top:6px"><div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0"></div><span>Scanning ${state.scanProgress.destination}... (${state.scanProgress.current}/${state.scanProgress.total} cities)</span></div>` : ''}
             <div class="status-bar">
                 <div class="status-left">
