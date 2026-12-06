@@ -459,30 +459,37 @@ async def _scan_single(browser, origin: str, destination: str, date_str: str) ->
         )
         page = await context.new_page()
 
-        # Establish session cookies on flyfrontier.com first
         await page.goto("https://www.flyfrontier.com/", wait_until="domcontentloaded")
-        await page.wait_for_timeout(1500)
+        await page.wait_for_timeout(2000)
 
-        # Go directly to booking URL — skips form filling entirely
         url = (
             f"https://booking.flyfrontier.com/Flight/Select"
             f"?o1={origin}&d1={destination}&dd1={date_str}&ADT=1&mon=true&promo="
         )
         await page.goto(url, wait_until="domcontentloaded")
-        await page.wait_for_timeout(2500)
+
+        try:
+            await page.wait_for_function("!!window.FlightData", timeout=15000)
+        except Exception:
+            logger.warning("FlightData not set for %s→%s, trying longer wait", origin, destination)
+            await page.wait_for_timeout(5000)
 
         if "booking.flyfrontier.com/Flight/Select" not in page.url:
+            logger.warning("Redirected away for %s→%s: %s", origin, destination, page.url)
             return []
 
         flight_data_raw = await page.evaluate("window.FlightData || ''")
         if not flight_data_raw:
+            logger.warning("No FlightData for %s→%s", origin, destination)
             return []
 
         parsed = _parse_flight_data(flight_data_raw)
         if not parsed:
             return []
 
-        return _extract_gowild_flights(parsed)
+        flights = _extract_gowild_flights(parsed)
+        logger.info("Found %d GoWild flights %s→%s", len(flights), origin, destination)
+        return flights
 
     except Exception as e:
         logger.error("Scan %s→%s failed: %s", origin, destination, e)
@@ -526,20 +533,29 @@ async def _scan_with_cookies(browser, storage_state, origin: str, destination: s
             f"?o1={origin}&d1={destination}&dd1={date_str}&ADT=1&mon=true&promo="
         )
         await page.goto(url, wait_until="domcontentloaded")
-        await page.wait_for_timeout(2500)
+
+        try:
+            await page.wait_for_function("!!window.FlightData", timeout=15000)
+        except Exception:
+            logger.warning("FlightData not set for %s→%s (cookies), trying longer wait", origin, destination)
+            await page.wait_for_timeout(5000)
 
         if "booking.flyfrontier.com/Flight/Select" not in page.url:
+            logger.warning("Redirected away for %s→%s: %s", origin, destination, page.url)
             return []
 
         flight_data_raw = await page.evaluate("window.FlightData || ''")
         if not flight_data_raw:
+            logger.warning("No FlightData for %s→%s (cookies)", origin, destination)
             return []
 
         parsed = _parse_flight_data(flight_data_raw)
         if not parsed:
             return []
 
-        return _extract_gowild_flights(parsed)
+        flights = _extract_gowild_flights(parsed)
+        logger.info("Found %d GoWild flights %s→%s", len(flights), origin, destination)
+        return flights
 
     except Exception as e:
         logger.error("Scan %s→%s failed: %s", origin, destination, e)
