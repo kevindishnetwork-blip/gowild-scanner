@@ -3,20 +3,23 @@ GoWild Scanner API Server.
 Serves cached GoWild flight data and triggers background scans.
 """
 
-import asyncio
 import json
 import logging
+import os
+import secrets
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
 from cache import FlightCache
-from scanner import quick_scan, parallel_scan
+
+WORKER_KEY = os.environ.get("GOWILD_WORKER_KEY", "")
+CACHE_TTL = int(os.environ.get("GOWILD_CACHE_TTL", "30"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,8 +28,13 @@ logging.basicConfig(
 logger = logging.getLogger("gowild.server")
 
 cache = FlightCache()
-scan_lock = asyncio.Lock()
-active_scans: set[str] = set()
+
+
+def _check_worker_key(key: str):
+    if not WORKER_KEY:
+        raise HTTPException(403, "Worker API not configured — set GOWILD_WORKER_KEY env var")
+    if not secrets.compare_digest(key, WORKER_KEY):
+        raise HTTPException(401, "Invalid worker key")
 
 POPULAR_CITIES = [
     "ATL", "DEN", "DFW", "IAH", "LAX", "LAS", "MCO", "MIA", "ORD",
@@ -65,8 +73,7 @@ async def get_flights(
     origin: str = Query(..., min_length=3, max_length=3, description="3-letter airport code"),
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
 ):
-    """Get GoWild flights from a departure city.
-    Returns cached results. If cache is stale, triggers a background scan."""
+    """Get GoWild flights from a departure city. Returns cached results from Pi Zero workers."""
     origin = origin.upper()
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -75,13 +82,8 @@ async def get_flights(
     if date and date not in (today, tomorrow):
         raise HTTPException(400, "GoWild is only available for today and tomorrow")
 
-    flights = cache.get_flights(origin, date)
-
-    is_stale = cache.is_stale(origin, date or today)
-    if is_stale:
-        scan_key = f"{origin}:{date or 'all'}"
-        if scan_key not in active_scans:
-            asyncio.create_task(_background_scan(origin, date))
+    flights = cache.get_flights(origin, date, max_age_minutes=CACHE_TTL)
+    is_stale = cache.is_stale(origin, date or today, max_age_minutes=CACHE_TTL)
 
     return {
         "origin": origin,
@@ -89,61 +91,17 @@ async def get_flights(
         "flights": flights,
         "count": len(flights),
         "cached": not is_stale,
-        "scanning": f"{origin}:{date or 'all'}" in active_scans,
     }
 
 
-@app.get("/api/scan")
-async def trigger_scan(
-    origin: str = Query(..., min_length=3, max_length=3),
-    destination: str = Query(..., min_length=3, max_length=3),
-    date: str | None = Query(None),
-):
-    """Trigger a scan for a specific route and return results.
-    This is a synchronous endpoint — waits for the scan to complete."""
-    origin = origin.upper()
-    destination = destination.upper()
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    date = date or tomorrow
-
-    if date not in (today, tomorrow):
-        raise HTTPException(400, "GoWild is only available for today and tomorrow")
-
-    scan_key = f"{origin}:{destination}:{date}"
-    if scan_key in active_scans:
-        return {"status": "already_scanning", "key": scan_key}
-
-    try:
-        active_scans.add(scan_key)
-        logger.info("Starting scan: %s → %s on %s", origin, destination, date)
-
-        flights = await quick_scan(origin, destination, date)
-        cache.store_flights(flights)
-
-        return {
-            "origin": origin,
-            "destination": destination,
-            "date": date,
-            "flights": flights,
-            "count": len(flights),
-        }
-    except Exception as e:
-        logger.error("Scan failed: %s", e)
-        raise HTTPException(500, f"Scan failed: {e}")
-    finally:
-        active_scans.discard(scan_key)
-
-
 @app.get("/api/scan-all")
-async def scan_all_destinations(
+async def scan_all_cached(
     origin: str = Query(..., min_length=3, max_length=3),
     date: str | None = Query(None),
-    limit: int = Query(10, ge=1, le=43),
+    limit: int = Query(43, ge=1, le=43),
 ):
-    """Scan multiple destinations in parallel from one origin, streaming NDJSON.
-    Uses one shared browser with up to 5 concurrent scans for ~5x speed."""
+    """Return all cached flights from an origin. Instant — no browser needed.
+    Pi Zero workers keep the cache fresh in the background."""
     origin = origin.upper()
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -153,43 +111,86 @@ async def scan_all_destinations(
     if date not in (today, tomorrow):
         raise HTTPException(400, "GoWild is only available for today and tomorrow")
 
-    destinations = [c for c in POPULAR_CITIES[:limit] if c != origin]
+    flights = cache.get_flights(origin, date, max_age_minutes=CACHE_TTL)
+    is_stale = cache.is_stale(origin, date, max_age_minutes=CACHE_TTL)
 
-    async def generate():
-        queue = asyncio.Queue()
+    return {
+        "origin": origin,
+        "date": date,
+        "flights": flights,
+        "count": len(flights),
+        "fresh": not is_stale,
+        "cache_ttl_minutes": CACHE_TTL,
+    }
 
-        async def on_progress(dest, current, total):
-            await queue.put(json.dumps({"type": "scanning", "destination": dest,
-                                        "progress": current, "total": total}) + "\n")
 
-        async def on_flights(dest, flights):
-            cache.store_flights(flights)
-            await queue.put(json.dumps({"type": "flights", "destination": dest,
-                                        "flights": flights,
-                                        "count": len(flights)}) + "\n")
+# ── Worker API (Pi Zero scanners POST results here) ──────────────────
 
-        yield json.dumps({"type": "start", "origin": origin, "date": date,
-                          "total_destinations": len(destinations)}) + "\n"
+@app.post("/api/worker/submit")
+async def worker_submit(request: Request, x_worker_key: str = Header(None)):
+    """Pi Zero workers POST scanned flight data here.
+    Body: {"flights": [...], "worker_id": "pi-kitchen"}"""
+    _check_worker_key(x_worker_key or "")
 
-        scan_task = asyncio.create_task(
-            parallel_scan(origin, destinations, date, concurrency=5,
-                          on_progress=on_progress, on_flights=on_flights)
-        )
+    body = await request.json()
+    flights = body.get("flights", [])
+    worker_id = body.get("worker_id", "unknown")
 
-        while not scan_task.done():
-            try:
-                msg = await asyncio.wait_for(queue.get(), timeout=0.5)
-                yield msg
-            except asyncio.TimeoutError:
-                continue
+    if not flights:
+        return {"status": "ok", "stored": 0}
 
-        while not queue.empty():
-            yield await queue.get()
+    cache.store_flights(flights)
+    logger.info("Worker %s submitted %d flights", worker_id, len(flights))
 
-        all_flights = scan_task.result()
-        yield json.dumps({"type": "done", "total_flights": len(all_flights)}) + "\n"
+    return {"status": "ok", "stored": len(flights), "worker": worker_id}
 
-    return StreamingResponse(generate(), media_type="application/x-ndjson")
+
+@app.get("/api/worker/assignments")
+async def worker_assignments(
+    worker_id: str = Query(...),
+    x_worker_key: str = Header(None),
+):
+    """Tell a Pi Zero worker which routes to scan next.
+    Returns origins + destinations with stale or missing cache."""
+    _check_worker_key(x_worker_key or "")
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    stale_routes = []
+    for origin in POPULAR_CITIES[:15]:
+        for date in [today, tomorrow]:
+            if cache.is_stale(origin, date, max_age_minutes=CACHE_TTL):
+                dests = [c for c in POPULAR_CITIES if c != origin]
+                stale_routes.append({"origin": origin, "date": date, "destinations": dests})
+
+    return {
+        "worker_id": worker_id,
+        "routes": stale_routes[:5],
+        "cache_ttl_minutes": CACHE_TTL,
+    }
+
+
+@app.get("/api/worker/status")
+async def worker_status(x_worker_key: str = Header(None)):
+    """Check which origins have fresh data."""
+    _check_worker_key(x_worker_key or "")
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    coverage = {}
+    for origin in POPULAR_CITIES[:15]:
+        fresh_today = not cache.is_stale(origin, today, max_age_minutes=CACHE_TTL)
+        fresh_tomorrow = not cache.is_stale(origin, tomorrow, max_age_minutes=CACHE_TTL)
+        flights_today = len(cache.get_flights(origin, today, max_age_minutes=CACHE_TTL))
+        flights_tomorrow = len(cache.get_flights(origin, tomorrow, max_age_minutes=CACHE_TTL))
+        coverage[origin] = {
+            "today": {"fresh": fresh_today, "flights": flights_today},
+            "tomorrow": {"fresh": fresh_tomorrow, "flights": flights_tomorrow},
+        }
+
+    return {"coverage": coverage, "cache_ttl_minutes": CACHE_TTL}
 
 
 @app.get("/api/cities")
@@ -203,8 +204,9 @@ async def get_status():
     """Get scanner status and cached origins."""
     origins = cache.get_all_origins()
     return {
-        "active_scans": list(active_scans),
         "cached_origins": origins,
+        "worker_key_set": bool(WORKER_KEY),
+        "cache_ttl_minutes": CACHE_TTL,
         "server_time": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -241,31 +243,6 @@ async def serve_frontend():
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
     return HTMLResponse("<h1>GoWild Scanner</h1><p>Place index.html in static/ folder</p>")
-
-
-async def _background_scan(origin: str, date: str | None = None):
-    """Run a scan in the background for popular destinations from origin."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    dates = [date] if date else [today, tomorrow]
-
-    top_destinations = [c for c in POPULAR_CITIES[:15] if c != origin]
-
-    for d in dates:
-        for dest in top_destinations:
-            scan_key = f"{origin}:{dest}:{d}"
-            if scan_key in active_scans:
-                continue
-            try:
-                active_scans.add(scan_key)
-                flights = await quick_scan(origin, dest, d)
-                cache.store_flights(flights)
-            except Exception as e:
-                logger.error("Background scan %s→%s failed: %s", origin, dest, e)
-            finally:
-                active_scans.discard(scan_key)
-
-            await asyncio.sleep(2)
 
 
 if __name__ == "__main__":
