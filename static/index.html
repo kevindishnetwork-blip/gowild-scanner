@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>GoWild Scanner</title>
     <link rel="manifest" href="/static/manifest.json">
-    <meta name="theme-color" content="#00743E">
+    <meta name="theme-color" content="#00874A">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="GoWild">
@@ -15,17 +15,17 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
     <style>
         :root {
-            --primary: #00743E;
-            --primary-hover: #005C31;
-            --primary-light: #E5F3EC;
-            --primary-ultra-light: #F2F9F5;
+            --primary: #00874A;
+            --primary-hover: #006E3C;
+            --primary-light: #E5F7EE;
+            --primary-ultra-light: #F2FBF7;
             --accent: #F26722;
             --accent-light: #FFF3EB;
-            --surface: #F4F7F6;
+            --surface: #F8FAFB;
             --card: #FFFFFF;
-            --text: #152220;
-            --text-secondary: #5B6E6B;
-            --text-muted: #94A5A1;
+            --text: #1A2B28;
+            --text-secondary: #506664;
+            --text-muted: #8CA09C;
             --border: #DDE5E3;
             --divider: #EEF2F1;
             --shadow: 0 1px 3px rgba(0,40,20,0.06), 0 1px 2px rgba(0,40,20,0.04);
@@ -427,7 +427,7 @@
             </div>
             ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${referrer} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just ~$16 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
             <div class="gowild-banner"><span>&#9889;</span><span>Showing only <strong>GoWild $16 fares</strong> &mdash; book on Frontier with your pass</span></div>
-            ${state.scanning ? `<div class="gowild-banner" style="border-left-color:var(--primary);margin-top:6px"><div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0"></div><span>Scanning ${state.scanProgress.destination}... (${state.scanProgress.current}/${state.scanProgress.total} cities)</span></div>` : ''}
+            ${state.scanning ? `<div class="gowild-banner" style="border-left-color:var(--primary);margin-top:6px"><div class="spinner" style="width:16px;height:16px;border-width:2px;flex-shrink:0"></div><span>${state.origin.code} &#8594; ${state.scanProgress.destination || '...'} (${state.scanProgress.current}/${state.scanProgress.total || '?'})</span></div>` : ''}
             <div class="status-bar">
                 <div class="status-left">
                     <div class="status-dot" ${!state.scanning && state.flights.length === 0 ? 'style="background:#94A5A1;animation:none"' : ''}></div>
