@@ -252,9 +252,19 @@ async def serve_service_worker():
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
+@app.get("/landing")
+async def serve_landing():
+    landing_path = Path(__file__).parent / "static" / "landing.html"
+    if landing_path.exists():
+        return HTMLResponse(
+            landing_path.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
+    raise HTTPException(404, "Landing page not found")
+
+
 @app.get("/")
 async def serve_frontend():
-    """Serve the frontend HTML from the static directory."""
     index_path = Path(__file__).parent / "static" / "index.html"
     if index_path.exists():
         return HTMLResponse(

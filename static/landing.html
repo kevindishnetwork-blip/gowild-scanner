@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>GoWild Scanner — Find $16 Frontier Flights</title>
+<meta name="description" content="Automatically scan every Frontier Airlines route for GoWild pass fares. Real-time alerts, all hubs, $16 lifetime access.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* GoWild Scanner — green-forward landing, single light theme */
+  --green: #1B7A3D;
+  --green-light: #E8F5EC;
+  --green-dark: #145C2E;
+  --accent: #E8792F;
+  --bg: #FAFCFB;
+  --surface: #FFFFFF;
+  --text: #1A2E22;
+  --text-mid: #4A6353;
+  --text-light: #7A9485;
+  --border: #D4E5DA;
+  --radius: 12px;
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── NAV ── */
+.nav {
+  position: sticky; top: 0; z-index: 100;
+  background: rgba(250,252,251,0.92);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 20px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.nav-logo {
+  display: flex; align-items: center; gap: 8px;
+  font-weight: 700; font-size: 18px; color: var(--green);
+  text-decoration: none;
+}
+.nav-logo svg { width: 28px; height: 28px; }
+.nav-cta {
+  background: var(--green); color: white;
+  padding: 8px 20px; border-radius: 8px;
+  text-decoration: none; font-weight: 600; font-size: 14px;
+  transition: background 0.15s;
+}
+.nav-cta:hover { background: var(--green-dark); }
+
+/* ── HERO ── */
+.hero {
+  padding: 60px 20px 40px;
+  text-align: center;
+  max-width: 640px; margin: 0 auto;
+}
+.hero-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--green-light); color: var(--green);
+  padding: 6px 14px; border-radius: 20px;
+  font-size: 13px; font-weight: 600;
+  margin-bottom: 20px;
+}
+.hero-badge .dot { width: 8px; height: 8px; background: var(--green); border-radius: 50%; animation: pulse 2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+.hero h1 {
+  font-family: 'DM Sans', sans-serif;
+  font-size: clamp(32px, 7vw, 48px);
+  font-weight: 700;
+  line-height: 1.15;
+  text-wrap: balance;
+  margin-bottom: 16px;
+  letter-spacing: -0.02em;
+}
+.hero h1 .price {
+  color: var(--green);
+  position: relative;
+}
+.hero p {
+  font-size: 18px;
+  color: var(--text-mid);
+  max-width: 480px;
+  margin: 0 auto 28px;
+  text-wrap: balance;
+}
+.hero-cta {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--green); color: white;
+  padding: 16px 32px; border-radius: 12px;
+  text-decoration: none; font-weight: 700; font-size: 17px;
+  transition: transform 0.15s, background 0.15s;
+  box-shadow: 0 4px 16px rgba(27,122,61,0.3);
+}
+.hero-cta:hover { background: var(--green-dark); transform: translateY(-1px); }
+.hero-sub {
+  margin-top: 12px;
+  font-size: 13px; color: var(--text-light);
+}
+
+/* ── PHONE MOCKUP ── */
+.phone-wrap {
+  max-width: 320px; margin: 40px auto 0;
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.06);
+  border: 6px solid #222;
+  background: #fff;
+}
+.phone-screen {
+  background: var(--bg);
+}
+.phone-header {
+  background: var(--green);
+  padding: 16px 16px 12px;
+  color: white;
+}
+.phone-header-title {
+  font-weight: 700; font-size: 16px;
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 10px;
+}
+.phone-origin {
+  background: rgba(255,255,255,0.15);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.phone-origin-label { font-size: 10px; text-transform: uppercase; opacity: 0.7; letter-spacing: 0.05em; }
+.phone-origin-city { font-weight: 700; font-size: 15px; margin-top: 2px; }
+.phone-dates {
+  display: flex; gap: 6px; margin-top: 8px;
+}
+.phone-date {
+  flex: 1;
+  padding: 6px;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(255,255,255,0.15);
+}
+.phone-date.active { background: rgba(255,255,255,0.3); }
+.phone-flights { padding: 12px; }
+.phone-flight {
+  background: white;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 8px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+}
+.phone-flight-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.phone-flight-dest { font-weight: 600; font-size: 14px; }
+.phone-flight-price { color: var(--green); font-weight: 700; font-size: 16px; }
+.phone-flight-route {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--text-mid);
+}
+.phone-flight-times { font-weight: 600; font-size: 13px; color: var(--text); }
+.phone-flight-dur { font-size: 11px; color: var(--text-light); }
+.phone-flight-btn {
+  display: block;
+  margin-top: 8px;
+  background: var(--green);
+  color: white;
+  text-align: center;
+  padding: 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ── SAVINGS BANNER ── */
+.savings {
+  max-width: 640px; margin: 40px auto;
+  padding: 0 20px;
+}
+.savings-inner {
+  background: var(--green-light);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.savings-icon {
+  width: 48px; height: 48px;
+  background: var(--green);
+  border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.savings-text h3 { font-size: 16px; font-weight: 700; }
+.savings-text p { font-size: 14px; color: var(--text-mid); margin-top: 2px; }
+
+/* ── HOW IT WORKS ── */
+.how {
+  max-width: 640px; margin: 0 auto;
+  padding: 60px 20px;
+}
+.section-label {
+  font-size: 12px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--green); margin-bottom: 8px;
+}
+.how h2 {
+  font-size: clamp(24px, 5vw, 32px);
+  font-weight: 700;
+  margin-bottom: 32px;
+  text-wrap: balance;
+}
+.steps { display: flex; flex-direction: column; gap: 20px; }
+.step {
+  display: flex; gap: 16px;
+  align-items: flex-start;
+}
+.step-num {
+  width: 36px; height: 36px;
+  background: var(--green); color: white;
+  border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 15px;
+  flex-shrink: 0;
+}
+.step-content h3 { font-weight: 600; font-size: 16px; margin-bottom: 2px; }
+.step-content p { font-size: 14px; color: var(--text-mid); }
+
+/* ── FEATURES ── */
+.features {
+  max-width: 640px; margin: 0 auto;
+  padding: 0 20px 60px;
+}
+.features h2 {
+  font-size: clamp(24px, 5vw, 32px);
+  font-weight: 700;
+  margin-bottom: 24px;
+  text-wrap: balance;
+}
+.feature-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 480px) { .feature-grid { grid-template-columns: 1fr; } }
+.feature {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+.feature-icon {
+  width: 36px; height: 36px;
+  background: var(--green-light);
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  margin-bottom: 10px;
+  font-size: 18px;
+}
+.feature h3 { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+.feature p { font-size: 13px; color: var(--text-mid); line-height: 1.5; }
+
+/* ── COMPARE ── */
+.compare {
+  max-width: 640px; margin: 0 auto;
+  padding: 0 20px 60px;
+}
+.compare h2 {
+  font-size: clamp(24px, 5vw, 32px);
+  font-weight: 700;
+  margin-bottom: 8px;
+  text-wrap: balance;
+}
+.compare > p {
+  color: var(--text-mid); font-size: 15px;
+  margin-bottom: 20px;
+}
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.compare-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-weight: 600;
+  border-bottom: 2px solid var(--border);
+}
+.compare-table th:last-child { color: var(--green); }
+.compare-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.compare-table tr:last-child td { border-bottom: none; }
+.compare-table .strike { text-decoration: line-through; color: var(--text-light); }
+.compare-table .gw { color: var(--green); font-weight: 700; }
+
+/* ── PRICING ── */
+.pricing {
+  max-width: 640px; margin: 0 auto;
+  padding: 0 20px 60px;
+  text-align: center;
+}
+.pricing h2 {
+  font-size: clamp(24px, 5vw, 32px);
+  font-weight: 700;
+  margin-bottom: 24px;
+}
+.price-card {
+  background: var(--surface);
+  border: 2px solid var(--green);
+  border-radius: 16px;
+  padding: 32px 24px;
+  max-width: 400px;
+  margin: 0 auto;
+}
+.price-card .price-amount {
+  font-size: 48px; font-weight: 700;
+  color: var(--green);
+}
+.price-card .price-period {
+  font-size: 15px; color: var(--text-mid);
+  margin-bottom: 20px;
+}
+.price-card ul {
+  list-style: none;
+  text-align: left;
+  margin-bottom: 24px;
+}
+.price-card li {
+  padding: 6px 0;
+  font-size: 14px;
+  display: flex; align-items: center; gap: 8px;
+}
+.price-card li::before {
+  content: '';
+  width: 20px; height: 20px;
+  background: var(--green-light);
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%231B7A3D' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M5 12l5 5L20 7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+.price-btn {
+  display: block; width: 100%;
+  background: var(--green); color: white;
+  padding: 16px; border-radius: 12px; border: none;
+  font-weight: 700; font-size: 17px;
+  cursor: pointer;
+  transition: background 0.15s;
+  text-decoration: none;
+}
+.price-btn:hover { background: var(--green-dark); }
+
+/* ── FAQ ── */
+.faq {
+  max-width: 640px; margin: 0 auto;
+  padding: 0 20px 60px;
+}
+.faq h2 {
+  font-size: clamp(24px, 5vw, 32px);
+  font-weight: 700;
+  margin-bottom: 24px;
+}
+.faq-item {
+  border-bottom: 1px solid var(--border);
+  padding: 16px 0;
+}
+.faq-q {
+  font-weight: 600; font-size: 15px;
+  cursor: pointer;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.faq-q::after { content: '+'; font-size: 20px; color: var(--text-light); transition: transform 0.2s; }
+.faq-item.open .faq-q::after { content: '\2212'; }
+.faq-a {
+  font-size: 14px; color: var(--text-mid);
+  line-height: 1.6;
+  max-height: 0; overflow: hidden;
+  transition: max-height 0.3s, padding 0.3s;
+}
+.faq-item.open .faq-a {
+  max-height: 200px;
+  padding-top: 10px;
+}
+
+/* ── FOOTER CTA ── */
+.footer-cta {
+  background: var(--green);
+  color: white;
+  text-align: center;
+  padding: 48px 20px;
+}
+.footer-cta h2 {
+  font-size: clamp(22px, 5vw, 30px);
+  font-weight: 700;
+  margin-bottom: 8px;
+  text-wrap: balance;
+}
+.footer-cta p {
+  opacity: 0.85;
+  font-size: 15px;
+  margin-bottom: 20px;
+}
+.footer-cta-btn {
+  display: inline-block;
+  background: white; color: var(--green);
+  padding: 14px 32px; border-radius: 12px;
+  font-weight: 700; font-size: 16px;
+  text-decoration: none;
+  transition: transform 0.15s;
+}
+.footer-cta-btn:hover { transform: translateY(-1px); }
+
+.footer {
+  text-align: center;
+  padding: 24px 20px;
+  font-size: 13px;
+  color: var(--text-light);
+}
+</style>
+</head>
+<body>
+
+<!-- NAV -->
+<nav class="nav">
+  <a href="#" class="nav-logo">
+    <svg viewBox="0 0 32 32" fill="none"><path d="M6 20L16 6l10 14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 26h12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+    GoWild Scanner
+  </a>
+  <a href="#pricing" class="nav-cta">Get Access</a>
+</nav>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="hero-badge"><span class="dot"></span> Scanning live right now</div>
+  <h1>Find <span class="price">$16 GoWild</span> flights before they're gone</h1>
+  <p>Our scanner fleet checks every Frontier Airlines route around the clock. Get alerted the moment a GoWild fare drops.</p>
+  <a href="#pricing" class="hero-cta">
+    Get Lifetime Access — $16
+  </a>
+  <div class="hero-sub">One-time payment. No subscription. No ads.</div>
+</section>
+
+<!-- PHONE MOCKUP -->
+<div class="phone-wrap">
+  <div class="phone-screen">
+    <div class="phone-header">
+      <div class="phone-header-title">
+        <svg width="20" height="20" viewBox="0 0 32 32" fill="none"><path d="M6 20L16 6l10 14" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 26h12" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>
+        GoWild Scanner
+      </div>
+      <div class="phone-origin">
+        <div class="phone-origin-label">Departing From</div>
+        <div class="phone-origin-city">Phoenix (PHX)</div>
+      </div>
+      <div class="phone-dates">
+        <div class="phone-date">Today</div>
+        <div class="phone-date active">Tomorrow</div>
+      </div>
+    </div>
+    <div class="phone-flights">
+      <div class="phone-flight">
+        <div class="phone-flight-top">
+          <span class="phone-flight-dest">Cleveland, OH</span>
+          <span class="phone-flight-price">$30.81</span>
+        </div>
+        <div class="phone-flight-route">
+          <span class="phone-flight-times">12:45 PM</span>
+          <span class="phone-flight-dur">— 16h 13m, 1 Stop —</span>
+          <span class="phone-flight-times">6:58 AM</span>
+        </div>
+        <div class="phone-flight-btn">Book on Frontier</div>
+      </div>
+      <div class="phone-flight">
+        <div class="phone-flight-top">
+          <span class="phone-flight-dest">Nashville, TN</span>
+          <span class="phone-flight-price">$43.81</span>
+        </div>
+        <div class="phone-flight-route">
+          <span class="phone-flight-times">9:50 PM</span>
+          <span class="phone-flight-dur">— 13h 44m, 1 Stop —</span>
+          <span class="phone-flight-times">12:34 PM</span>
+        </div>
+        <div class="phone-flight-btn">Book on Frontier</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- SAVINGS -->
+<div class="savings">
+  <div class="savings-inner">
+    <div class="savings-icon">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
+    </div>
+    <div class="savings-text">
+      <h3>Real example: PHX → CLE for $30.81</h3>
+      <p>Standard economy is $236. GoWild saves you $205 per ticket.</p>
+    </div>
+  </div>
+</div>
+
+<!-- HOW IT WORKS -->
+<section class="how">
+  <div class="section-label">How it works</div>
+  <h2>We scan. You fly cheap.</h2>
+  <div class="steps">
+    <div class="step">
+      <div class="step-num">1</div>
+      <div class="step-content">
+        <h3>Pick your departure city</h3>
+        <p>Choose from 40+ Frontier hubs across the US, including Denver, Phoenix, Las Vegas, Orlando, and Atlanta.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">2</div>
+      <div class="step-content">
+        <h3>See live GoWild fares</h3>
+        <p>Our distributed scanner fleet checks Frontier's booking system every 10 minutes, finding GoWild-eligible flights the moment they appear.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">3</div>
+      <div class="step-content">
+        <h3>Book directly on Frontier</h3>
+        <p>Tap any flight to book it on Frontier's website with your GoWild pass. We show the fare — you book it yourself, no middleman.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section class="features">
+  <div class="section-label">Features</div>
+  <h2>Built for GoWild members</h2>
+  <div class="feature-grid">
+    <div class="feature">
+      <div class="feature-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+      </div>
+      <h3>Real-time scanning</h3>
+      <p>Flights update every 10 minutes from distributed scanners across the country.</p>
+    </div>
+    <div class="feature">
+      <div class="feature-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      </div>
+      <h3>40+ airports</h3>
+      <p>All major Frontier hubs covered. DEN, PHX, LAS, MCO, ATL, DFW, and more.</p>
+    </div>
+    <div class="feature">
+      <div class="feature-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
+      </div>
+      <h3>See the savings</h3>
+      <p>Compare GoWild fares against standard economy so you know exactly how much you're saving.</p>
+    </div>
+    <div class="feature">
+      <div class="feature-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+      </div>
+      <h3>Mobile-first</h3>
+      <p>Designed for your phone. Check flights from anywhere — at the gate, on the couch, wherever.</p>
+    </div>
+  </div>
+</section>
+
+<!-- COMPARE TABLE -->
+<section class="compare">
+  <div class="section-label">Real fares found today</div>
+  <h2>GoWild vs. standard fares</h2>
+  <p>These are real fares our scanners found. GoWild pass holders pay a fraction of the regular price.</p>
+  <table class="compare-table">
+    <thead>
+      <tr><th>Route</th><th>Standard</th><th>GoWild</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>PHX → CLE</td><td class="strike">$236</td><td class="gw">$30.81</td></tr>
+      <tr><td>DFW → BNA</td><td class="strike">$250</td><td class="gw">$15.41</td></tr>
+      <tr><td>PHX → IND</td><td class="strike">$250</td><td class="gw">$43.81</td></tr>
+      <tr><td>SFO → DEN</td><td class="strike">$163</td><td class="gw">$30.81</td></tr>
+      <tr><td>PHX → OAK</td><td class="strike">$163</td><td class="gw">$43.81</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- PRICING -->
+<section class="pricing" id="pricing">
+  <div class="section-label">Pricing</div>
+  <h2>One price. Lifetime access.</h2>
+  <div class="price-card">
+    <div class="price-amount">$16</div>
+    <div class="price-period">One-time payment — forever</div>
+    <ul>
+      <li>Real-time GoWild fare scanning</li>
+      <li>All 40+ Frontier departure cities</li>
+      <li>Today and tomorrow flights</li>
+      <li>Direct booking links to Frontier</li>
+      <li>No subscription, no ads, no tricks</li>
+      <li>All future updates included</li>
+    </ul>
+    <a href="#subscribe" class="price-btn">Get Lifetime Access — $16</a>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section class="faq">
+  <h2>Questions</h2>
+  <div class="faq-item">
+    <div class="faq-q">What is GoWild?</div>
+    <div class="faq-a">GoWild is Frontier Airlines' All-You-Can-Fly Pass. For a flat annual fee, members can book last-minute flights for as low as $16 (plus taxes). The catch: seats are limited and hard to find manually.</div>
+  </div>
+  <div class="faq-item">
+    <div class="faq-q">Do I need a GoWild pass to use this?</div>
+    <div class="faq-a">Yes. GoWild Scanner finds the flights — you book them on Frontier's website using your GoWild pass. We don't sell tickets or access your Frontier account.</div>
+  </div>
+  <div class="faq-item">
+    <div class="faq-q">How often are flights updated?</div>
+    <div class="faq-a">Our scanner fleet checks every route approximately every 10 minutes. Each scan pulls live data from Frontier's booking system, so you're seeing real-time availability.</div>
+  </div>
+  <div class="faq-item">
+    <div class="faq-q">Why is it so cheap?</div>
+    <div class="faq-a">We built this for the GoWild community. $16 covers the cost of running our scanner infrastructure. No venture capital, no ads, no upsells. One price, done.</div>
+  </div>
+  <div class="faq-item">
+    <div class="faq-q">Can I get a refund?</div>
+    <div class="faq-a">Yes, within 7 days of purchase if you're not satisfied. No questions asked.</div>
+  </div>
+</section>
+
+<!-- FOOTER CTA -->
+<div class="footer-cta">
+  <h2>Stop refreshing Frontier's website</h2>
+  <p>Let our scanners do the work. Find GoWild flights in seconds.</p>
+  <a href="#pricing" class="footer-cta-btn">Get Access — $16</a>
+</div>
+
+<footer class="footer">
+  GoWild Scanner is not affiliated with Frontier Airlines. GoWild is a trademark of Frontier Airlines.
+</footer>
+
+<script>
+document.querySelectorAll('.faq-q').forEach(q => {
+  q.addEventListener('click', () => {
+    q.parentElement.classList.toggle('open');
+  });
+});
+</script>
+</body>
+</html>
