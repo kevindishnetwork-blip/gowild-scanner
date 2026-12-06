@@ -1,6 +1,5 @@
-const CACHE_NAME = 'gowild-v1';
+const CACHE_NAME = 'gowild-v3';
 const STATIC_ASSETS = [
-  '/',
   '/static/icon.svg',
   '/static/icon-192.png',
   '/static/icon-512.png',
@@ -57,6 +56,19 @@ self.addEventListener('fetch', (e) => {
           return res;
         })
         .catch(() => caches.match(e.request))
+    );
+    return;
+  }
+
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    e.respondWith(
+      fetch(e.request).then(res => {
+        if (res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(e.request, clone));
+        }
+        return res;
+      }).catch(() => caches.match(e.request))
     );
     return;
   }
