@@ -6,7 +6,7 @@ Stores flights with TTL so stale data expires automatically.
 import sqlite3
 import json
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "gowild_cache.db"
@@ -68,12 +68,11 @@ class FlightCache:
         """)
         conn.commit()
 
-    def store_flights(self, flights: list[dict]):
-        """Store a batch of scanned flights, replacing old data."""
-        if not flights:
-            return
+    def store_flights(self, flights: list[dict], scanned_routes: list[dict] | None = None):
+        """Store a batch of scanned flights, replacing old data.
+        scanned_routes marks origin/date combos as freshly scanned even with 0 results."""
         conn = self._get_conn()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = datetime.now(tz=timezone.utc).isoformat() + "Z"
 
         for f in flights:
             conn.execute("""
@@ -99,26 +98,26 @@ class FlightCache:
                     is_next_day=excluded.is_next_day,
                     scanned_at=excluded.scanned_at
             """, (
-                f["origin"], f["destination"], f["date"],
-                f["flight_number"], f["departure_time"],
-                f["arrival_time"], f.get("departure_utc", ""),
-                f.get("arrival_utc", ""), f["duration"],
-                f["stops"], f["stops_text"], f["gowild_fare"],
+                f.get("origin", ""), f.get("destination", ""), f.get("date", ""),
+                f.get("flight_number", ""), f.get("departure_time", ""),
+                f.get("arrival_time", ""), f.get("departure_utc", ""),
+                f.get("arrival_utc", ""), f.get("duration", ""),
+                f.get("stops", 0), f.get("stops_text", "Nonstop"), f.get("gowild_fare", 0),
                 f.get("standard_fare", 0), f.get("economy_fare", 0),
                 f.get("seats_remaining"), int(f.get("is_next_day", False)),
                 f.get("scanned_at", now),
             ))
 
-        # Update scan log
+        # Update scan log from flights
         origins_dates = set()
         for f in flights:
-            key = (f["origin"], f["destination"], f["date"])
+            key = (f.get("origin", ""), f.get("destination", ""), f.get("date", ""))
             origins_dates.add(key)
 
         for origin, dest, date in origins_dates:
             count = sum(
                 1 for f in flights
-                if f["origin"] == origin and f["destination"] == dest and f["date"] == date
+                if f.get("origin") == origin and f.get("destination") == dest and f.get("date") == date
             )
             conn.execute("""
                 INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count)
@@ -127,6 +126,15 @@ class FlightCache:
                 DO UPDATE SET scanned_at=excluded.scanned_at, flight_count=excluded.flight_count
             """, (origin, dest, date, now, count))
 
+        # Also log scanned routes with 0 results so they don't keep getting reassigned
+        for sr in (scanned_routes or []):
+            conn.execute("""
+                INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(origin, destination, date)
+                DO UPDATE SET scanned_at=excluded.scanned_at
+            """, (sr.get("origin", ""), sr.get("destination", ""), sr.get("date", ""), now))
+
         conn.commit()
 
     def get_flights(
@@ -134,7 +142,7 @@ class FlightCache:
     ) -> list[dict]:
         """Get cached GoWild flights from an origin, optionally filtered by date."""
         conn = self._get_conn()
-        cutoff = (datetime.utcnow() - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
+        cutoff = (datetime.now(tz=timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
 
         if date:
             rows = conn.execute("""
@@ -165,7 +173,7 @@ class FlightCache:
     def is_stale(self, origin: str, date: str, max_age_minutes: int = CACHE_TTL_MINUTES) -> bool:
         """Check if cached data for an origin+date is stale or missing."""
         conn = self._get_conn()
-        cutoff = (datetime.utcnow() - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
+        cutoff = (datetime.now(tz=timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat() + "Z"
         row = conn.execute("""
             SELECT COUNT(*) as cnt FROM scan_log
             WHERE origin = ? AND date = ? AND scanned_at > ?
@@ -175,7 +183,7 @@ class FlightCache:
     def cleanup(self, max_age_hours: int = 24):
         """Remove old cached data."""
         conn = self._get_conn()
-        cutoff = (datetime.utcnow() - timedelta(hours=max_age_hours)).isoformat() + "Z"
+        cutoff = (datetime.now(tz=timezone.utc) - timedelta(hours=max_age_hours)).isoformat() + "Z"
         conn.execute("DELETE FROM flights WHERE scanned_at < ?", (cutoff,))
         conn.execute("DELETE FROM scan_log WHERE scanned_at < ?", (cutoff,))
         conn.commit()

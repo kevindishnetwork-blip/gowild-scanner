@@ -3,11 +3,12 @@ GoWild Scanner API Server.
 Serves cached GoWild flight data and triggers background scans.
 """
 
+import hashlib
 import json
 import logging
 import os
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Header, Request
@@ -135,12 +136,10 @@ async def worker_submit(request: Request, x_worker_key: str = Header(None)):
     body = await request.json()
     flights = body.get("flights", [])
     worker_id = body.get("worker_id", "unknown")
+    scanned_routes = body.get("scanned_routes", [])
 
-    if not flights:
-        return {"status": "ok", "stored": 0}
-
-    cache.store_flights(flights)
-    logger.info("Worker %s submitted %d flights", worker_id, len(flights))
+    cache.store_flights(flights, scanned_routes=scanned_routes)
+    logger.info("Worker %s submitted %d flights (%d routes scanned)", worker_id, len(flights), len(scanned_routes))
 
     return {"status": "ok", "stored": len(flights), "worker": worker_id}
 
@@ -169,15 +168,16 @@ async def worker_assignments(
     if not stale:
         return {"worker_id": worker_id, "routes": [], "message": "all fresh"}
 
-    # Use hash of worker_id to pick which combo this Pi handles
-    # Different Pis get different combos; same Pi gets same combo if called again
-    idx = hash(worker_id) % len(stale)
+    def _stable_hash(s: str) -> int:
+        return int(hashlib.md5(s.encode()).hexdigest(), 16)
+
+    # Use stable hash of worker_id to pick which combo this Pi handles
+    idx = _stable_hash(worker_id) % len(stale)
     origin, date = stale[idx]
 
     # Slice destinations so each Pi gets a chunk, not all 42
     all_dests = [c for c in POPULAR_CITIES if c != origin]
-    # Use worker_id hash to pick a different slice each time
-    dest_offset = (hash(worker_id + date) % max(1, len(all_dests) // max_dests)) * max_dests
+    dest_offset = (_stable_hash(worker_id + date) % max(1, len(all_dests) // max_dests)) * max_dests
     dest_slice = all_dests[dest_offset:dest_offset + max_dests]
     if not dest_slice:
         dest_slice = all_dests[:max_dests]
@@ -226,13 +226,13 @@ async def get_status():
         "cached_origins": origins,
         "worker_key_set": bool(WORKER_KEY),
         "cache_ttl_minutes": CACHE_TTL,
-        "server_time": datetime.utcnow().isoformat() + "Z",
+        "server_time": datetime.now(tz=timezone.utc).isoformat(),
     }
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "timestamp": datetime.utcnow().isoformat() + "Z"}
+    return {"status": "ok", "timestamp": datetime.now(tz=timezone.utc).isoformat()}
 
 
 @app.get("/sw.js")

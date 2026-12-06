@@ -32,7 +32,7 @@ import sys
 import logging
 import urllib.request
 import urllib.error
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 logging.basicConfig(
     level=logging.INFO,
@@ -48,6 +48,14 @@ if WORKER_ID == "pi-unknown" and hasattr(os, "uname"):
 
 # Pi 3 has 1GB RAM — run 2 tabs at once; Pi 4+ can do 3
 CONCURRENCY = int(os.environ.get("GOWILD_CONCURRENCY", "2"))
+
+STEALTH_JS = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+window.chrome = {runtime: {}, loadTimes: function(){}, csi: function(){}};
+Object.defineProperty(navigator, 'platform', {get: () => 'Linux armv7l'});
+"""
 
 POPULAR_CITIES = [
     "ATL", "DEN", "DFW", "IAH", "LAX", "LAS", "MCO", "MIA", "ORD",
@@ -101,19 +109,25 @@ def _parse_flight_data(raw_html_encoded):
 
 def _extract_gowild_flights(data):
     results = []
-    for journey in data.get("journeys", []):
+    if not isinstance(data, dict):
+        return results
+    for journey in (data.get("journeys") or []):
+        if not isinstance(journey, dict):
+            continue
         origin = journey.get("departureStation", "")
         dest = journey.get("arrivalStation", "")
         date = journey.get("departureDate", "")
 
-        for flight in journey.get("flights", []):
+        for flight in (journey.get("flights") or []):
+            if not isinstance(flight, dict):
+                continue
             if not flight.get("isGoWildFareEnabled"):
                 continue
             gw_fare = flight.get("goWildFare", -1)
             if gw_fare <= 0:
                 continue
 
-            legs = flight.get("legs", [])
+            legs = flight.get("legs") or []
             first_leg = legs[0] if legs else {}
             last_leg = legs[-1] if legs else first_leg
 
@@ -135,19 +149,17 @@ def _extract_gowild_flights(data):
                 "economy_fare": round(flight.get("economyFare", 0), 2),
                 "seats_remaining": flight.get("goWildFareSeatsRemaining"),
                 "is_next_day": flight.get("isNextDayArrival", False),
-                "scanned_at": datetime.utcnow().isoformat() + "Z",
+                "scanned_at": datetime.now(tz=timezone.utc).isoformat(),
             })
     return results
 
 
-def _post_flights(flights):
+def _post_flights(flights, scanned_routes=None):
     """POST flight results to the central server."""
-    if not flights:
-        return
-
     payload = json.dumps({
         "flights": flights,
         "worker_id": WORKER_ID,
+        "scanned_routes": scanned_routes or [],
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -184,63 +196,139 @@ def _get_assignments():
         return []
 
 
-async def scan_route(browser, storage_state, origin, dest, date_str):
-    """Scan one route using pre-established cookies.
-    Blocks images/fonts/CSS to save RAM on Pi Zero (512MB)."""
-    context = None
+
+async def scan_route(page, origin, dest, date_str):
+    """Scan one route by setting form values and calling the search redirect
+    function directly. The homepage must be loaded first so the booking
+    engine's JavaScript and DataDome cookies are present."""
     try:
-        context = await browser.new_context(
-            storage_state=storage_state,
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 720},
-        )
-        page = await context.new_page()
+        # Navigate to homepage if not there
+        if "www.flyfrontier.com" not in page.url:
+            logger.info("Loading homepage...")
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
+            await page.wait_for_timeout(3000)
 
-        # Block heavy resources — we only need the JS that sets FlightData
-        await page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,css}", lambda route: route.abort())
-        await page.route("**/google*", lambda route: route.abort())
-        await page.route("**/facebook*", lambda route: route.abort())
-        await page.route("**/clicktripz*", lambda route: route.abort())
-        await page.route("**/clarip*", lambda route: route.abort())
+        logger.info("%s->%s searching...", origin, dest)
 
-        url = (
-            "https://booking.flyfrontier.com/Flight/Select"
-            "?o1={}&d1={}&dd1={}&ADT=1&mon=true&promo=".format(origin, dest, date_str)
-        )
-        await page.goto(url, wait_until="domcontentloaded")
+        # Format date as MM/DD/YYYY for the form
+        parts = date_str.split("-")
+        form_date = "{}/{}/{}".format(parts[1], parts[2], parts[0])
 
-        try:
-            await page.wait_for_function("!!window.FlightData", timeout=25000)
-        except Exception:
-            await page.wait_for_timeout(8000)
+        # Set form values and trigger the real search redirect via JavaScript.
+        # This calls the same function the Search button uses, bypassing
+        # validation checks (which need jQuery-managed internal state).
+        nav_result = await page.evaluate("""(params) => {
+            try {
+                var o = document.getElementById('origin');
+                var d = document.getElementById('destination');
+                var dt = document.getElementById('departureDate');
+                if (!o || !d || !dt) return 'NO_FORM';
+                o.value = params.origin;
+                d.value = params.dest;
+                dt.value = params.date;
+                var ow = document.getElementById('rboneway');
+                if (ow) ow.checked = true;
+                // Call the redirect function directly
+                if (typeof FlightLibrary !== 'undefined' &&
+                    FlightLibrary.ControlBindings &&
+                    FlightLibrary.ControlBindings.BookAFlight &&
+                    FlightLibrary.ControlBindings.BookAFlight.Bind_SearchIBERedirect) {
+                    FlightLibrary.ControlBindings.BookAFlight.Bind_SearchIBERedirect();
+                    return 'REDIRECTING';
+                }
+                return 'NO_FLIGHTLIB';
+            } catch(e) {
+                return 'ERROR: ' + e.message;
+            }
+        }""", {"origin": origin, "dest": dest, "date": form_date})
 
-        if "booking.flyfrontier.com/Flight/Select" not in page.url:
+        if nav_result != "REDIRECTING":
+            logger.warning("%s->%s search failed: %s", origin, dest, nav_result)
             return []
+
+        # Wait for navigation to booking page (Pi 3 is slow, give it time)
+        try:
+            await page.wait_for_url("**/Flight/Select*", timeout=45000)
+        except Exception:
+            cur = page.url
+            if "Flight/Select" in cur:
+                logger.info("%s->%s page loaded (after timeout)", origin, dest)
+            elif "Flight/Redirect" in cur:
+                logger.warning("%s->%s DataDome blocked", origin, dest)
+                await page.goto(
+                    "https://www.flyfrontier.com/",
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+                await page.wait_for_timeout(1500)
+                return []
+            else:
+                logger.warning("%s->%s ended at: %s", origin, dest, cur)
+                await page.goto(
+                    "https://www.flyfrontier.com/",
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+                await page.wait_for_timeout(1500)
+                return []
+
+        # Wait for flight data
+        try:
+            await page.wait_for_function("!!window.FlightData", timeout=30000)
+        except Exception:
+            await page.wait_for_timeout(5000)
 
         raw = await page.evaluate("window.FlightData || ''")
         if not raw:
+            logger.warning("%s->%s no FlightData on page", origin, dest)
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
             return []
 
         parsed = _parse_flight_data(raw)
         if not parsed:
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
             return []
 
-        flights = _extract_gowild_flights(parsed)
+        try:
+            flights = _extract_gowild_flights(parsed)
+        except Exception as ex:
+            logger.error("%s->%s extract error: %s", origin, dest, ex)
+            flights = []
         logger.info("%s->%s %s: %d GoWild flights", origin, dest, date_str, len(flights))
+
+        # Navigate back to homepage for next search
+        await page.goto(
+            "https://www.flyfrontier.com/",
+            wait_until="domcontentloaded",
+            timeout=30000,
+        )
+        await page.wait_for_timeout(1500)
+
         return flights
 
     except Exception as e:
         logger.error("%s->%s failed: %s", origin, dest, e)
+        try:
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=15000,
+            )
+        except Exception:
+            pass
         return []
-    finally:
-        if context:
-            try:
-                await context.close()
-            except Exception:
-                pass
 
 
 async def run_scan_cycle():
@@ -269,14 +357,13 @@ async def run_scan_cycle():
             "--no-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--single-process",
             "--disable-extensions",
             "--disable-background-networking",
             "--disable-sync",
             "--disable-translate",
             "--no-first-run",
-            "--disable-features=site-per-process",  # saves ~50MB on Pi Zero
             "--js-flags=--max-old-space-size=256",
+            "--disable-blink-features=AutomationControlled",
         ],
     }
     if system_chromium:
@@ -293,50 +380,49 @@ async def run_scan_cycle():
         return
 
     try:
-        # Establish session once
-        logger.info("Establishing Frontier session...")
-        setup_ctx = await browser.new_context(
+        all_flights = []
+
+        # Single persistent context — homepage navigation happens per-route
+        scan_ctx = await browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                "(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
             ),
             viewport={"width": 1280, "height": 720},
         )
-        setup_page = await setup_ctx.new_page()
-        await setup_page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,css}", lambda r: r.abort())
-        await setup_page.route("**/google*", lambda r: r.abort())
-        await setup_page.route("**/facebook*", lambda r: r.abort())
-        await setup_page.goto("https://www.flyfrontier.com/", wait_until="domcontentloaded")
-        await setup_page.wait_for_timeout(4000)
-        storage_state = await setup_ctx.storage_state()
-        await setup_page.close()
-        await setup_ctx.close()
-        logger.info("Session established")
-
-        all_flights = []
-        sem = asyncio.Semaphore(CONCURRENCY)
+        scan_page = await scan_ctx.new_page()
+        await scan_page.add_init_script(STEALTH_JS)
+        await scan_page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot}", lambda r: r.abort())
+        await scan_page.route("**/fullstory*", lambda r: r.abort())
+        await scan_page.route("**/tiktok*", lambda r: r.abort())
+        await scan_page.route("**/facebook*", lambda r: r.abort())
+        await scan_page.route("**/clicktripz*", lambda r: r.abort())
+        await scan_page.route("**/noibu*", lambda r: r.abort())
+        await scan_page.route("**/wisepops*", lambda r: r.abort())
 
         for assignment in assignments:
             origin = assignment["origin"]
             date_str = assignment["date"]
             dests = [d for d in assignment.get("destinations", []) if d != origin]
 
-            logger.info("Scanning %s on %s (%d destinations, concurrency=%d)",
-                        origin, date_str, len(dests), CONCURRENCY)
+            logger.info("Scanning %s on %s (%d destinations)",
+                        origin, date_str, len(dests))
 
-            async def scan_one(d):
-                async with sem:
-                    return await scan_route(browser, storage_state, origin, d, date_str)
+            batch_flights = []
+            scanned_routes = []
+            for d in dests:
+                flights = await scan_route(scan_page, origin, d, date_str)
+                batch_flights.extend(flights)
+                scanned_routes.append({"origin": origin, "destination": d, "date": date_str})
+                await scan_page.wait_for_timeout(1000)
 
-            results = await asyncio.gather(*[scan_one(d) for d in dests])
-            batch_flights = [f for flights in results for f in flights]
             all_flights.extend(batch_flights)
 
-            if batch_flights:
-                _post_flights(batch_flights)
-                logger.info("Batch for %s: %d flights posted", origin, len(batch_flights))
-            else:
-                logger.info("Batch for %s: no GoWild flights found", origin)
+            _post_flights(batch_flights, scanned_routes=scanned_routes)
+            logger.info("Batch for %s: %d flights posted (%d routes scanned)",
+                        origin, len(batch_flights), len(scanned_routes))
+
+        await scan_ctx.close()
 
         logger.info("Scan cycle complete: %d total flights from %d assignments",
                      len(all_flights), len(assignments))
