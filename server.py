@@ -236,7 +236,10 @@ async def serve_frontend():
     """Serve the frontend HTML from the static directory."""
     index_path = Path(__file__).parent / "static" / "index.html"
     if index_path.exists():
-        return HTMLResponse(index_path.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            index_path.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
     return HTMLResponse("<h1>GoWild Scanner</h1><p>Place index.html in static/ folder</p>")
 
 
