@@ -2,6 +2,20 @@
 <html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
+    <script>
+    if (!localStorage.getItem('gw_cache_v3')) {
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+                regs.forEach(function(r) { r.unregister(); });
+            });
+            caches.keys().then(function(keys) {
+                keys.forEach(function(k) { caches.delete(k); });
+            });
+        }
+        localStorage.setItem('gw_cache_v3', '1');
+        setTimeout(function() { location.reload(true); }, 500);
+    }
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>GoWild Scanner</title>
     <link rel="manifest" href="/static/manifest.json">
