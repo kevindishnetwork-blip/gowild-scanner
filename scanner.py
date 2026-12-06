@@ -445,12 +445,9 @@ async def scan_origin(origin: str, browser=None) -> list[dict]:
     return all_flights
 
 
-async def quick_scan(origin: str, destination: str, date_str: str) -> list[dict]:
-    """Quick scan of a single origin-destination-date combo.
-    Establishes session and searches in one go."""
-    pw = await async_playwright().start()
-    browser = await pw.chromium.launch(headless=True)
-
+async def _scan_single(browser, origin: str, destination: str, date_str: str) -> list[dict]:
+    """Scan a single route using direct booking URL (faster than filling form)."""
+    context = None
     try:
         context = await browser.new_context(
             user_agent=(
@@ -462,78 +459,19 @@ async def quick_scan(origin: str, destination: str, date_str: str) -> list[dict]
         )
         page = await context.new_page()
 
-        # Establish session
+        # Establish session cookies on flyfrontier.com first
         await page.goto("https://www.flyfrontier.com/", wait_until="domcontentloaded")
-        await page.wait_for_timeout(3000)
+        await page.wait_for_timeout(1500)
 
-        # Fill and submit form
-        dt = datetime.strptime(date_str, "%Y-%m-%d")
-        await page.evaluate(f"""(() => {{
-            document.getElementById('rboneway').checked = true;
-
-            const origin = document.getElementById('origin');
-            origin.value = '{origin}';
-            origin.className = 'ui-autocomplete-input up';
-            const hiddenO = document.getElementById('flightScheduleSearch.Origin');
-            if (hiddenO) hiddenO.value = '{origin}';
-
-            origin.focus();
-            $(origin).val('{origin}');
-            $(origin).trigger('input');
-        }})()""")
-        await page.wait_for_timeout(1000)
-
-        # Select origin from autocomplete
-        await page.evaluate("""(() => {
-            const item = document.querySelector('.ui-menu-item .station-container');
-            if (item) item.click();
-        })()""")
-        await page.wait_for_timeout(500)
-
-        # Set destination
-        await page.evaluate(f"""(() => {{
-            const dest = document.getElementById('destination');
-            dest.disabled = false;
-            dest.value = '{destination}';
-            const hiddenD = document.getElementById('flightScheduleSearch.Destination');
-            if (hiddenD) hiddenD.value = '{destination}';
-            dest.focus();
-            $(dest).val('{destination}');
-            $(dest).trigger('input');
-        }})()""")
-        await page.wait_for_timeout(1000)
-
-        # Select destination from autocomplete
-        await page.evaluate(f"""(() => {{
-            const lists = document.querySelectorAll('.ui-autocomplete');
-            lists.forEach(list => {{
-                const items = list.querySelectorAll('.ui-menu-item .station-container');
-                items.forEach(item => {{
-                    if (item.textContent.includes('{destination}')) item.click();
-                }});
-            }});
-        }})()""")
-        await page.wait_for_timeout(500)
-
-        # Set date
-        await page.evaluate(f"""(() => {{
-            const dp = document.getElementById('departureDate');
-            dp.disabled = false;
-            dp.value = '{dt.strftime("%b %d %Y")}';
-            $(dp).trigger('change');
-        }})()""")
-        await page.wait_for_timeout(300)
-
-        # Submit
-        await page.evaluate("""(() => {
-            document.getElementById('btnSearch').click();
-        })()""")
-
-        # Wait for results
-        await page.wait_for_timeout(6000)
+        # Go directly to booking URL — skips form filling entirely
+        url = (
+            f"https://booking.flyfrontier.com/Flight/Select"
+            f"?o1={origin}&d1={destination}&dd1={date_str}&ADT=1&mon=true&promo="
+        )
+        await page.goto(url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(2500)
 
         if "booking.flyfrontier.com/Flight/Select" not in page.url:
-            logger.warning("Search redirected to: %s", page.url)
             return []
 
         flight_data_raw = await page.evaluate("window.FlightData || ''")
@@ -546,9 +484,123 @@ async def quick_scan(origin: str, destination: str, date_str: str) -> list[dict]
 
         return _extract_gowild_flights(parsed)
 
+    except Exception as e:
+        logger.error("Scan %s→%s failed: %s", origin, destination, e)
+        return []
+    finally:
+        if context:
+            try:
+                await context.close()
+            except Exception:
+                pass
+
+
+async def quick_scan(origin: str, destination: str, date_str: str) -> list[dict]:
+    """Quick scan of a single origin-destination-date combo."""
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(headless=True)
+    try:
+        return await _scan_single(browser, origin, destination, date_str)
     finally:
         await browser.close()
         await pw.stop()
+
+
+async def _scan_with_cookies(browser, storage_state, origin: str, destination: str, date_str: str) -> list[dict]:
+    """Scan a single route reusing pre-established session cookies."""
+    context = None
+    try:
+        context = await browser.new_context(
+            storage_state=storage_state,
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1280, "height": 720},
+        )
+        page = await context.new_page()
+
+        url = (
+            f"https://booking.flyfrontier.com/Flight/Select"
+            f"?o1={origin}&d1={destination}&dd1={date_str}&ADT=1&mon=true&promo="
+        )
+        await page.goto(url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(2500)
+
+        if "booking.flyfrontier.com/Flight/Select" not in page.url:
+            return []
+
+        flight_data_raw = await page.evaluate("window.FlightData || ''")
+        if not flight_data_raw:
+            return []
+
+        parsed = _parse_flight_data(flight_data_raw)
+        if not parsed:
+            return []
+
+        return _extract_gowild_flights(parsed)
+
+    except Exception as e:
+        logger.error("Scan %s→%s failed: %s", origin, destination, e)
+        return []
+    finally:
+        if context:
+            try:
+                await context.close()
+            except Exception:
+                pass
+
+
+async def parallel_scan(origin: str, destinations: list[str], date_str: str,
+                        concurrency: int = 5, on_progress=None, on_flights=None):
+    """Scan multiple destinations in parallel using one browser.
+
+    Establishes session cookies once, then reuses them for all scans.
+    With concurrency=5, scans 5 cities simultaneously (~3s per city).
+    """
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(headless=True)
+    sem = asyncio.Semaphore(concurrency)
+    all_flights = []
+    counter = {"done": 0}
+
+    # Establish session once and capture cookies
+    setup_ctx = await browser.new_context(
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        viewport={"width": 1280, "height": 720},
+    )
+    setup_page = await setup_ctx.new_page()
+    await setup_page.goto("https://www.flyfrontier.com/", wait_until="domcontentloaded")
+    await setup_page.wait_for_timeout(2000)
+    storage_state = await setup_ctx.storage_state()
+    await setup_page.close()
+    await setup_ctx.close()
+
+    async def scan_one(dest, index):
+        async with sem:
+            if on_progress:
+                await on_progress(dest, counter["done"] + 1, len(destinations))
+            flights = await _scan_with_cookies(browser, storage_state, origin, dest, date_str)
+            counter["done"] += 1
+            if flights:
+                all_flights.extend(flights)
+                if on_flights:
+                    await on_flights(dest, flights)
+            return flights
+
+    try:
+        tasks = [scan_one(dest, i) for i, dest in enumerate(destinations)]
+        await asyncio.gather(*tasks)
+    finally:
+        await browser.close()
+        await pw.stop()
+
+    return all_flights
 
 
 if __name__ == "__main__":

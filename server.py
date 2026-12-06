@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
 from cache import FlightCache
-from scanner import quick_scan
+from scanner import quick_scan, parallel_scan
 
 logging.basicConfig(
     level=logging.INFO,
@@ -142,9 +142,8 @@ async def scan_all_destinations(
     date: str | None = Query(None),
     limit: int = Query(10, ge=1, le=43),
 ):
-    """Scan multiple destinations from one origin, streaming results as NDJSON.
-    Each line is a JSON object: either a flight result or a progress/error update.
-    The frontend reads these line-by-line for real-time updates."""
+    """Scan multiple destinations in parallel from one origin, streaming NDJSON.
+    Uses one shared browser with up to 5 concurrent scans for ~5x speed."""
     origin = origin.upper()
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -157,28 +156,37 @@ async def scan_all_destinations(
     destinations = [c for c in POPULAR_CITIES[:limit] if c != origin]
 
     async def generate():
+        queue = asyncio.Queue()
+
+        async def on_progress(dest, current, total):
+            await queue.put(json.dumps({"type": "scanning", "destination": dest,
+                                        "progress": current, "total": total}) + "\n")
+
+        async def on_flights(dest, flights):
+            cache.store_flights(flights)
+            await queue.put(json.dumps({"type": "flights", "destination": dest,
+                                        "flights": flights,
+                                        "count": len(flights)}) + "\n")
+
         yield json.dumps({"type": "start", "origin": origin, "date": date,
                           "total_destinations": len(destinations)}) + "\n"
 
-        all_flights = []
-        for i, dest in enumerate(destinations):
-            scan_key = f"{origin}:{dest}:{date}"
-            yield json.dumps({"type": "scanning", "destination": dest,
-                              "progress": i + 1,
-                              "total": len(destinations)}) + "\n"
-            try:
-                flights = await quick_scan(origin, dest, date)
-                cache.store_flights(flights)
-                all_flights.extend(flights)
-                if flights:
-                    yield json.dumps({"type": "flights", "destination": dest,
-                                      "flights": flights,
-                                      "count": len(flights)}) + "\n"
-            except Exception as e:
-                logger.error("Scan %s→%s failed: %s", origin, dest, e)
-                yield json.dumps({"type": "error", "destination": dest,
-                                  "error": str(e)}) + "\n"
+        scan_task = asyncio.create_task(
+            parallel_scan(origin, destinations, date, concurrency=5,
+                          on_progress=on_progress, on_flights=on_flights)
+        )
 
+        while not scan_task.done():
+            try:
+                msg = await asyncio.wait_for(queue.get(), timeout=0.5)
+                yield msg
+            except asyncio.TimeoutError:
+                continue
+
+        while not queue.empty():
+            yield await queue.get()
+
+        all_flights = scan_task.result()
         yield json.dumps({"type": "done", "total_flights": len(all_flights)}) + "\n"
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
