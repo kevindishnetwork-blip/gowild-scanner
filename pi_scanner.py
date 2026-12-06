@@ -185,7 +185,8 @@ def _get_assignments():
 
 
 async def scan_route(browser, storage_state, origin, dest, date_str):
-    """Scan one route using pre-established cookies."""
+    """Scan one route using pre-established cookies.
+    Blocks images/fonts/CSS to save RAM on Pi Zero (512MB)."""
     context = None
     try:
         context = await browser.new_context(
@@ -197,6 +198,13 @@ async def scan_route(browser, storage_state, origin, dest, date_str):
             viewport={"width": 1280, "height": 720},
         )
         page = await context.new_page()
+
+        # Block heavy resources — we only need the JS that sets FlightData
+        await page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,css}", lambda route: route.abort())
+        await page.route("**/google*", lambda route: route.abort())
+        await page.route("**/facebook*", lambda route: route.abort())
+        await page.route("**/clicktripz*", lambda route: route.abort())
+        await page.route("**/clarip*", lambda route: route.abort())
 
         url = (
             "https://booking.flyfrontier.com/Flight/Select"
@@ -261,7 +269,14 @@ async def run_scan_cycle():
             "--no-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--single-process",  # saves RAM on Pi 3
+            "--single-process",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-translate",
+            "--no-first-run",
+            "--disable-features=site-per-process",  # saves ~50MB on Pi Zero
+            "--js-flags=--max-old-space-size=256",
         ],
     }
     if system_chromium:
@@ -288,6 +303,9 @@ async def run_scan_cycle():
             viewport={"width": 1280, "height": 720},
         )
         setup_page = await setup_ctx.new_page()
+        await setup_page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,css}", lambda r: r.abort())
+        await setup_page.route("**/google*", lambda r: r.abort())
+        await setup_page.route("**/facebook*", lambda r: r.abort())
         await setup_page.goto("https://www.flyfrontier.com/", wait_until="domcontentloaded")
         await setup_page.wait_for_timeout(4000)
         storage_state = await setup_ctx.storage_state()

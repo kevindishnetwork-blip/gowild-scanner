@@ -148,25 +148,44 @@ async def worker_submit(request: Request, x_worker_key: str = Header(None)):
 @app.get("/api/worker/assignments")
 async def worker_assignments(
     worker_id: str = Query(...),
+    max_dests: int = Query(10, ge=1, le=43),
     x_worker_key: str = Header(None),
 ):
-    """Tell a Pi Zero worker which routes to scan next.
-    Returns origins + destinations with stale or missing cache."""
+    """Tell a Pi worker which routes to scan next.
+    Each worker gets 1 stale origin-date with a small slice of destinations.
+    With 70+ Pi Zeros each getting ~10 destinations, full coverage happens fast."""
     _check_worker_key(x_worker_key or "")
 
     today = datetime.now().strftime("%Y-%m-%d")
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    stale_routes = []
+    # Collect all stale origin-date combos
+    stale = []
     for origin in POPULAR_CITIES[:15]:
         for date in [today, tomorrow]:
             if cache.is_stale(origin, date, max_age_minutes=CACHE_TTL):
-                dests = [c for c in POPULAR_CITIES if c != origin]
-                stale_routes.append({"origin": origin, "date": date, "destinations": dests})
+                stale.append((origin, date))
+
+    if not stale:
+        return {"worker_id": worker_id, "routes": [], "message": "all fresh"}
+
+    # Use hash of worker_id to pick which combo this Pi handles
+    # Different Pis get different combos; same Pi gets same combo if called again
+    idx = hash(worker_id) % len(stale)
+    origin, date = stale[idx]
+
+    # Slice destinations so each Pi gets a chunk, not all 42
+    all_dests = [c for c in POPULAR_CITIES if c != origin]
+    # Use worker_id hash to pick a different slice each time
+    dest_offset = (hash(worker_id + date) % max(1, len(all_dests) // max_dests)) * max_dests
+    dest_slice = all_dests[dest_offset:dest_offset + max_dests]
+    if not dest_slice:
+        dest_slice = all_dests[:max_dests]
 
     return {
         "worker_id": worker_id,
-        "routes": stale_routes[:5],
+        "routes": [{"origin": origin, "date": date, "destinations": dest_slice}],
+        "total_stale": len(stale),
         "cache_ttl_minutes": CACHE_TTL,
     }
 
