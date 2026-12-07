@@ -282,8 +282,7 @@ async def run_scan():
 
     origins = ORIGIN_GROUPS[SCAN_GROUP] if SCAN_GROUP < len(ORIGIN_GROUPS) else ORIGIN_GROUPS[0]
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    today = datetime.now().strftime("%Y-%m-%d")
-    dates = [tomorrow, today]
+    dates = [tomorrow]
 
     logger.info("=== GitHub Actions Scanner (group %d) ===", SCAN_GROUP)
     logger.info("Origins: %s", origins)
@@ -329,11 +328,12 @@ async def run_scan():
 
         for date_str in dates:
             for origin in origins:
-                all_dests = [c for c in POPULAR_CITIES if c != origin]
+                top_dests = [c for c in POPULAR_CITIES if c != origin][:10]
                 batch_flights = []
                 scanned_routes = []
+                consecutive_blocks = 0
 
-                for dest in all_dests:
+                for dest in top_dests:
                     flights = await scan_route(page, origin, dest, date_str)
                     batch_flights.extend(flights)
                     scanned_routes.append({
@@ -342,6 +342,18 @@ async def run_scan():
                         "date": date_str,
                     })
                     total_routes += 1
+
+                    if not flights:
+                        consecutive_blocks += 1
+                    else:
+                        consecutive_blocks = 0
+
+                    if consecutive_blocks >= 3:
+                        logger.warning(
+                            "%s: 3 consecutive empty results — DataDome likely blocking, skipping remaining destinations",
+                            origin,
+                        )
+                        break
 
                 total_flights += len(batch_flights)
                 _post_flights(batch_flights, scanned_routes=scanned_routes)

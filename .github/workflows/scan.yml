@@ -2,10 +2,10 @@ name: GoWild Flight Scanner
 
 on:
   schedule:
-    # Run every hour — 3 parallel groups cover all 15 origins
-    - cron: '0 * * * *'    # Group 0: ATL, DEN, DFW, IAH, LAX
-    - cron: '20 * * * *'   # Group 1: LAS, MCO, MIA, ORD, PHX
-    - cron: '40 * * * *'   # Group 2: SFO, SEA, EWR, BOS, MSP
+    # Run every 3 hours — stays within GitHub free tier (2000 min/month)
+    - cron: '0 */3 * * *'    # Group 0: ATL, DEN, DFW, IAH, LAX
+    - cron: '20 */3 * * *'   # Group 1: LAS, MCO, MIA, ORD, PHX
+    - cron: '40 */3 * * *'   # Group 2: SFO, SEA, EWR, BOS, MSP
   workflow_dispatch:
     inputs:
       scan_group:
@@ -16,7 +16,7 @@ on:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
