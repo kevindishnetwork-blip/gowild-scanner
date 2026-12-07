@@ -1,0 +1,76 @@
+name: GoWild Flight Scanner
+
+on:
+  schedule:
+    # Run every hour — 3 parallel groups cover all 15 origins
+    - cron: '0 * * * *'    # Group 0: ATL, DEN, DFW, IAH, LAX
+    - cron: '20 * * * *'   # Group 1: LAS, MCO, MIA, ORD, PHX
+    - cron: '40 * * * *'   # Group 2: SFO, SEA, EWR, BOS, MSP
+  workflow_dispatch:
+    inputs:
+      scan_group:
+        description: 'Origin group (0=ATL-LAX, 1=LAS-PHX, 2=SFO-MSP, all=all three)'
+        required: false
+        default: 'all'
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 0
+            cron_minute: '0'
+          - group: 1
+            cron_minute: '20'
+          - group: 2
+            cron_minute: '40'
+    steps:
+      - name: Check if this group should run
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            INPUT="${{ github.event.inputs.scan_group }}"
+            if [ "$INPUT" = "all" ] || [ "$INPUT" = "${{ matrix.group }}" ]; then
+              echo "run=true" >> $GITHUB_OUTPUT
+            else
+              echo "run=false" >> $GITHUB_OUTPUT
+            fi
+          else
+            # For scheduled runs, check which cron triggered
+            MINUTE=$(date -u +%M)
+            # Each cron fires all matrix jobs; only run the matching one
+            if [ "${{ matrix.cron_minute }}" = "0" ] && [ "$MINUTE" -lt 10 ]; then
+              echo "run=true" >> $GITHUB_OUTPUT
+            elif [ "${{ matrix.cron_minute }}" = "20" ] && [ "$MINUTE" -ge 15 ] && [ "$MINUTE" -lt 30 ]; then
+              echo "run=true" >> $GITHUB_OUTPUT
+            elif [ "${{ matrix.cron_minute }}" = "40" ] && [ "$MINUTE" -ge 35 ] && [ "$MINUTE" -lt 50 ]; then
+              echo "run=true" >> $GITHUB_OUTPUT
+            else
+              echo "run=false" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.run == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.run == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        if: steps.check.outputs.run == 'true'
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Run scanner (group ${{ matrix.group }})
+        if: steps.check.outputs.run == 'true'
+        env:
+          GOWILD_SERVER: ${{ secrets.GOWILD_SERVER }}
+          GOWILD_WORKER_KEY: ${{ secrets.GOWILD_WORKER_KEY }}
+          SCAN_GROUP: ${{ matrix.group }}
+        run: python actions_scanner.py

@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""
+GoWild GitHub Actions Scanner — runs on GitHub's free Ubuntu runners.
+Replaces the Pi 3 fleet: scans Frontier Airlines for GoWild fares,
+then POSTs results to the central Render server.
+
+Usage (in GitHub Actions):
+  pip install playwright
+  playwright install --with-deps chromium
+  python actions_scanner.py
+
+Env vars:
+  GOWILD_SERVER   — Render API URL
+  GOWILD_WORKER_KEY — shared secret
+  SCAN_GROUP      — which origin group to scan (0, 1, or 2)
+"""
+
+import asyncio
+import json
+import os
+import re
+import logging
+import urllib.request
+import urllib.error
+from datetime import datetime, timedelta, timezone
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logger = logging.getLogger("gowild.actions")
+
+SERVER = os.environ.get("GOWILD_SERVER", "https://gowild-scanner.onrender.com")
+WORKER_KEY = os.environ.get("GOWILD_WORKER_KEY", "")
+SCAN_GROUP = int(os.environ.get("SCAN_GROUP", "0"))
+
+POPULAR_CITIES = [
+    "ATL", "DEN", "DFW", "IAH", "LAX", "LAS", "MCO", "MIA", "ORD",
+    "PHX", "SFO", "SEA", "EWR", "BOS", "MSP", "DTW", "PHL", "CLT",
+    "SLC", "SAN", "TPA", "AUS", "RDU", "STL", "MCI", "CLE", "PIT",
+    "IND", "BNA", "MKE", "OAK", "SMF", "SNA", "ONT", "RSW", "JAX",
+    "BUF", "CHS", "SAV", "PBI", "FLL", "CUN", "SJU",
+]
+
+ORIGIN_GROUPS = [
+    POPULAR_CITIES[:5],   # ATL, DEN, DFW, IAH, LAX
+    POPULAR_CITIES[5:10], # LAS, MCO, MIA, ORD, PHX
+    POPULAR_CITIES[10:15],# SFO, SEA, EWR, BOS, MSP
+]
+
+STEALTH_JS = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+window.chrome = {runtime: {}, loadTimes: function(){}, csi: function(){}};
+"""
+
+
+def _decode_html_entities(s):
+    return (
+        s.replace("&quot;", '"')
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#39;", "'")
+    )
+
+
+def _fix_flight_data_json(raw):
+    return re.sub(
+        r'"otpData":"(\[.*?\])"',
+        lambda m: '"otpData":' + json.dumps(m.group(1)),
+        raw,
+    )
+
+
+def _parse_flight_data(raw_html_encoded):
+    try:
+        decoded = _decode_html_entities(raw_html_encoded)
+        fixed = _fix_flight_data_json(decoded)
+        return json.loads(fixed)
+    except Exception as e:
+        logger.error("Parse error: %s", e)
+        return None
+
+
+def _extract_gowild_flights(data):
+    results = []
+    if not isinstance(data, dict):
+        return results
+    for journey in (data.get("journeys") or []):
+        if not isinstance(journey, dict):
+            continue
+        origin = journey.get("departureStation", "")
+        dest = journey.get("arrivalStation", "")
+        date = journey.get("departureDate", "")
+
+        for flight in (journey.get("flights") or []):
+            if not isinstance(flight, dict):
+                continue
+            if not flight.get("isGoWildFareEnabled"):
+                continue
+            gw_fare = flight.get("goWildFare", -1)
+            if gw_fare <= 0:
+                continue
+
+            legs = flight.get("legs") or []
+            first_leg = legs[0] if legs else {}
+            last_leg = legs[-1] if legs else first_leg
+
+            results.append({
+                "origin": origin,
+                "destination": dest,
+                "date": date[:10] if date else "",
+                "flight_number": "F9 {}".format(first_leg.get("flightNumber", "")),
+                "carrier": first_leg.get("carrierCode", "F9"),
+                "departure_time": first_leg.get("departureDateFormatted", ""),
+                "arrival_time": last_leg.get("arrivalDateFormatted", ""),
+                "departure_utc": first_leg.get("departureDateUtc", ""),
+                "arrival_utc": last_leg.get("arrivalDateUtc", ""),
+                "duration": flight.get("duration", ""),
+                "stops": flight.get("stopCount", 0),
+                "stops_text": flight.get("stopsText", "Nonstop"),
+                "gowild_fare": round(gw_fare, 2),
+                "standard_fare": round(flight.get("standardFare", 0), 2),
+                "economy_fare": round(flight.get("economyFare", 0), 2),
+                "seats_remaining": flight.get("goWildFareSeatsRemaining"),
+                "is_next_day": flight.get("isNextDayArrival", False),
+                "scanned_at": datetime.now(tz=timezone.utc).isoformat(),
+            })
+    return results
+
+
+def _post_flights(flights, scanned_routes=None):
+    payload = json.dumps({
+        "flights": flights,
+        "worker_id": f"github-actions-g{SCAN_GROUP}",
+        "scanned_routes": scanned_routes or [],
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{SERVER}/api/worker/submit",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Worker-Key": WORKER_KEY,
+        },
+        method="POST",
+    )
+    try:
+        resp = urllib.request.urlopen(req, timeout=30)
+        result = json.loads(resp.read())
+        logger.info("Posted %d flights -> server: %s", len(flights), result)
+        return True
+    except urllib.error.HTTPError as e:
+        logger.error("Server rejected: %s %s", e.code, e.read().decode())
+        return False
+    except Exception as e:
+        logger.error("Post failed: %s", e)
+        return False
+
+
+async def scan_route(page, origin, dest, date_str):
+    try:
+        if "www.flyfrontier.com" not in page.url:
+            logger.info("Loading homepage...")
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
+            await page.wait_for_timeout(2000)
+
+        logger.info("%s->%s on %s ...", origin, dest, date_str)
+
+        parts = date_str.split("-")
+        form_date = "{}/{}/{}".format(parts[1], parts[2], parts[0])
+
+        nav_result = await page.evaluate("""(params) => {
+            try {
+                var o = document.getElementById('origin');
+                var d = document.getElementById('destination');
+                var dt = document.getElementById('departureDate');
+                if (!o || !d || !dt) return 'NO_FORM';
+                o.value = params.origin;
+                d.value = params.dest;
+                dt.value = params.date;
+                var ow = document.getElementById('rboneway');
+                if (ow) ow.checked = true;
+                if (typeof FlightLibrary !== 'undefined' &&
+                    FlightLibrary.ControlBindings &&
+                    FlightLibrary.ControlBindings.BookAFlight &&
+                    FlightLibrary.ControlBindings.BookAFlight.Bind_SearchIBERedirect) {
+                    FlightLibrary.ControlBindings.BookAFlight.Bind_SearchIBERedirect();
+                    return 'REDIRECTING';
+                }
+                return 'NO_FLIGHTLIB';
+            } catch(e) {
+                return 'ERROR: ' + e.message;
+            }
+        }""", {"origin": origin, "dest": dest, "date": form_date})
+
+        if nav_result != "REDIRECTING":
+            logger.warning("%s->%s failed: %s", origin, dest, nav_result)
+            return []
+
+        try:
+            await page.wait_for_url("**/Flight/Select*", timeout=30000)
+        except Exception:
+            cur = page.url
+            if "Flight/Select" in cur:
+                pass
+            elif "Flight/Redirect" in cur or "geo.captcha" in cur:
+                logger.warning("%s->%s DataDome blocked — resetting", origin, dest)
+                await page.goto(
+                    "https://www.flyfrontier.com/",
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+                await page.wait_for_timeout(2000)
+                return []
+            else:
+                logger.warning("%s->%s ended at: %s", origin, dest, cur)
+                await page.goto(
+                    "https://www.flyfrontier.com/",
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+                return []
+
+        try:
+            await page.wait_for_function("!!window.FlightData", timeout=20000)
+        except Exception:
+            await page.wait_for_timeout(3000)
+
+        raw = await page.evaluate("window.FlightData || ''")
+        if not raw:
+            logger.warning("%s->%s no FlightData", origin, dest)
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
+            return []
+
+        parsed = _parse_flight_data(raw)
+        if not parsed:
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=30000,
+            )
+            return []
+
+        flights = _extract_gowild_flights(parsed)
+        logger.info("%s->%s: %d GoWild flights found", origin, dest, len(flights))
+
+        await page.goto(
+            "https://www.flyfrontier.com/",
+            wait_until="domcontentloaded",
+            timeout=30000,
+        )
+        await page.wait_for_timeout(1000)
+
+        return flights
+
+    except Exception as e:
+        logger.error("%s->%s error: %s", origin, dest, e)
+        try:
+            await page.goto(
+                "https://www.flyfrontier.com/",
+                wait_until="domcontentloaded",
+                timeout=15000,
+            )
+        except Exception:
+            pass
+        return []
+
+
+async def run_scan():
+    from playwright.async_api import async_playwright
+
+    origins = ORIGIN_GROUPS[SCAN_GROUP] if SCAN_GROUP < len(ORIGIN_GROUPS) else ORIGIN_GROUPS[0]
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    today = datetime.now().strftime("%Y-%m-%d")
+    dates = [tomorrow, today]
+
+    logger.info("=== GitHub Actions Scanner (group %d) ===", SCAN_GROUP)
+    logger.info("Origins: %s", origins)
+    logger.info("Dates: %s", dates)
+
+    pw = await async_playwright().start()
+
+    browser = await pw.chromium.launch(
+        headless=True,
+        args=[
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-translate",
+            "--no-first-run",
+            "--disable-blink-features=AutomationControlled",
+        ],
+    )
+
+    try:
+        ctx = await browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1280, "height": 720},
+        )
+        page = await ctx.new_page()
+        await page.add_init_script(STEALTH_JS)
+        await page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot}", lambda r: r.abort())
+        await page.route("**/fullstory*", lambda r: r.abort())
+        await page.route("**/tiktok*", lambda r: r.abort())
+        await page.route("**/facebook*", lambda r: r.abort())
+        await page.route("**/clicktripz*", lambda r: r.abort())
+        await page.route("**/noibu*", lambda r: r.abort())
+        await page.route("**/wisepops*", lambda r: r.abort())
+
+        total_flights = 0
+        total_routes = 0
+
+        for date_str in dates:
+            for origin in origins:
+                all_dests = [c for c in POPULAR_CITIES if c != origin]
+                batch_flights = []
+                scanned_routes = []
+
+                for dest in all_dests:
+                    flights = await scan_route(page, origin, dest, date_str)
+                    batch_flights.extend(flights)
+                    scanned_routes.append({
+                        "origin": origin,
+                        "destination": dest,
+                        "date": date_str,
+                    })
+                    total_routes += 1
+
+                total_flights += len(batch_flights)
+                _post_flights(batch_flights, scanned_routes=scanned_routes)
+                logger.info(
+                    "Batch %s/%s: %d flights from %d routes",
+                    origin, date_str, len(batch_flights), len(scanned_routes),
+                )
+
+        await ctx.close()
+        logger.info("=== Done: %d flights from %d routes ===", total_flights, total_routes)
+
+    finally:
+        await browser.close()
+        await pw.stop()
+
+
+if __name__ == "__main__":
+    if not WORKER_KEY:
+        print("ERROR: Set GOWILD_WORKER_KEY environment variable")
+        exit(1)
+    asyncio.run(run_scan())
