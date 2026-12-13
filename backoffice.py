@@ -13,7 +13,9 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -42,8 +44,11 @@ SETTING_SPECS = {
     "all_minutes": ("int", 30, 5, 1440),
     "popular_routes": ("int", 25, 0, 200),
     "tabs": ("int", 4, 1, 8),
+    "searches_per_hour": ("int", 8, 0, 3600),   # the speed limit; 0 = none
     "scope": ("choice", "app", ("top", "app", "network")),
+    "direct_only": ("bool", True),              # search only the routes seen flying nonstop
     "max_age_minutes": ("int", 600, 5, 1440),
+    "max_fare": ("int", 16, 0, 2000),           # dollars; flights that cost more are not shown; 0 = show all
     "donate_url": ("url", ""),
     "donate_amount": ("int", 16, 1, 500),
     "donate_prompt": ("bool", True),
@@ -55,8 +60,11 @@ SETTING_LABELS = {
     "all_minutes": "Other routes, minutes between checks",
     "popular_routes": "Routes treated as popular",
     "tabs": "Searches running at once",
+    "searches_per_hour": "Most searches an hour",
     "scope": "Routes covered",
+    "direct_only": "Nonstop routes only",
     "max_age_minutes": "Minutes a flight stays in the app",
+    "max_fare": "Highest fare shown",
     "donate_url": "Donation link",
     "donate_amount": "Suggested donation",
     "donate_prompt": "Support pop-up",
@@ -67,13 +75,38 @@ LEASE_MINUTES = 4          # how long a handed-out search is held for the scanne
 INTEREST_MINUTES = 60      # a city counts as "being looked at" this long after someone's last lookup
 
 # The public copy (see config.mirror_mode): what travels to it, and what comes back.
-MIRROR_SETTINGS = ("max_age_minutes", "donate_url", "donate_amount", "donate_prompt")
+MIRROR_SETTINGS = ("max_age_minutes", "max_fare", "donate_url", "donate_amount", "donate_prompt")
 MIRROR_USAGE_DAYS = 2      # today's and yesterday's counts travel back to the private server
 MIRROR_MAX_DEVICES = 20000  # devices a day it reports; past this somebody is playing games
 MIRROR_MAX_ROWS = 60000    # counts the private server reads from one report
 MIRROR_FRESH_MINUTES = 5   # how long the public copy trusts "a scanner is at work" unrefreshed
 MARKETS_MAX_AGE_HOURS = 24  # refresh Frontier's route list once a day
 PAUSE_STEPS = (10, 20, 40, 80, 160, 240)  # minutes to wait after trouble, growing each time
+DIRECT_DAYS = 21           # a route counts as flying nonstop this long after a nonstop was last seen on it
+LEARN_EVERY = 4            # nonstop routes only: one search in this many goes to finding out about a route
+LOOK_AGAIN_DAYS = (3, 6, 12, 24, 30)   # days until another look at a route where no nonstop was found
+
+_ONE_STOP = re.compile(r"^1\s+stop\s+([A-Za-z]{3})$", re.IGNORECASE)
+
+
+def flight_legs(origin: str, dest: str, flight: dict) -> list[tuple[str, str]]:
+    """The nonstop flights one trip is made of, as far as its record says: the trip itself
+    when it has no stops, or both halves when it has one stop and names the city."""
+    stops = flight.get("stops")
+    text = str(flight.get("stops_text") or "").strip()
+    if stops == 0 and text.lower() in ("", "nonstop"):
+        return [(origin, dest)]
+    via = _ONE_STOP.match(text)
+    if via and stops != 0:
+        return [(origin, via.group(1).upper()), (via.group(1).upper(), dest)]
+    return []
+
+
+def _fare(flight: dict) -> float:
+    try:
+        return float(flight.get("gowild_fare"))
+    except (TypeError, ValueError):
+        return float("inf")
 
 
 def iso(dt: datetime) -> str:
@@ -206,6 +239,13 @@ class BackOffice:
                 origin TEXT NOT NULL, destination TEXT NOT NULL,
                 scans INTEGER NOT NULL DEFAULT 0, hits INTEGER NOT NULL DEFAULT 0,
                 last_hit_at TEXT, PRIMARY KEY (origin, destination));
+            -- What the searches have shown about nonstop flying, one row for each city pair:
+            -- when a nonstop was last seen on it, when the pair itself was last searched, and
+            -- how many of those searches in a row listed no nonstop.
+            CREATE TABLE IF NOT EXISTS direct_routes (
+                origin TEXT NOT NULL, destination TEXT NOT NULL,
+                seen_at TEXT, looked_at TEXT, misses INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (origin, destination));
             CREATE TABLE IF NOT EXISTS scan_batches (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, worker TEXT,
                 searches INTEGER, ok INTEGER, blocked INTEGER, errors INTEGER,
@@ -219,6 +259,26 @@ class BackOffice:
                 source TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, key TEXT NOT NULL,
                 n INTEGER NOT NULL, PRIMARY KEY (source, kind, day, key));
         """)
+        conn.commit()
+        if not self.mirror and conn.execute("SELECT 1 FROM direct_routes LIMIT 1").fetchone() is None:
+            self._seed_direct()
+
+    def _seed_direct(self):
+        """The first time: learn the nonstop routes that the flights already on file show."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT origin, destination, stops, stops_text, scanned_at FROM flights").fetchall()
+        except sqlite3.OperationalError:    # the flight list is kept somewhere else
+            return
+        for row in rows:
+            when = parse_iso(row["scanned_at"])
+            for a, b in flight_legs(row["origin"], row["destination"], dict(row)):
+                if when and is_code(a) and is_code(b) and a != b:
+                    conn.execute(
+                        "INSERT INTO direct_routes (origin, destination, seen_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(origin, destination) DO UPDATE SET "
+                        "seen_at = MAX(COALESCE(seen_at, ''), excluded.seen_at)", (a, b, iso(when)))
         conn.commit()
 
     def _meta_get(self, key: str, default=None):
@@ -255,6 +315,12 @@ class BackOffice:
             if row["key"] in SETTING_SPECS:
                 out[row["key"]] = json.loads(row["value"])
         return out
+
+    def fare_cap(self, settings: dict | None = None) -> float | None:
+        """The highest fare the app shows, or None for no cap. A GoWild seat on a nonstop
+        costs about $15; one with a layover costs more, because each leg adds its taxes."""
+        cap = (settings or self.settings())["max_fare"]
+        return float(cap) if cap else None
 
     def update_settings(self, changes: dict) -> dict:
         """Validate and save settings. Raises ValueError with a message fit to show."""
@@ -484,17 +550,113 @@ class BackOffice:
             self._memo[("routes", scope)] = (pairs, False)
         return pairs, guessed
 
-    def popular(self, settings: dict | None = None) -> list[tuple[str, str]]:
-        """The routes worth re-checking most often: the cities people look up most,
-        and the routes that have actually had GoWild seats."""
-        s = settings or self.settings()
-        count = s["popular_routes"]
-        if count <= 0:
-            return []
-        memo = self._memo.get("popular")
-        if memo and memo[0] == (count, s["scope"]) and time.monotonic() - memo[1] < 120:
-            return memo[2]
+    # ── which routes fly nonstop ────────────────────────────────────────────
+    #
+    # Frontier's route list names every city pair it sells, most of them only with a change
+    # of planes, and nothing in it says which pairs fly nonstop. That is learned from what
+    # the searches show: a nonstop flight listed for the route, or a one-stop trip, which is
+    # two nonstop flights. A GoWild seat on anything but a nonstop costs well over $16, so
+    # with "nonstop routes only" the scanner spends its searches on the pairs it has seen
+    # flying nonstop, and one search in LEARN_EVERY on finding out about another pair.
+
+    def direct_pairs(self, now: datetime | None = None) -> set[tuple[str, str]]:
+        """City pairs seen flying nonstop in the last DIRECT_DAYS days."""
+        cutoff = iso((now or self.now()) - timedelta(days=DIRECT_DAYS))
+        return {(r["origin"], r["destination"]) for r in self._conn().execute(
+            "SELECT origin, destination FROM direct_routes WHERE seen_at >= ?", (cutoff,))}
+
+    def covered(self, s: dict, now: datetime | None = None) -> list[tuple[str, str]]:
+        """The routes the scanner keeps fresh: every route of the chosen cities, or with
+        "nonstop routes only" just the ones seen flying nonstop lately."""
         routes, _ = self.routes(s["scope"])
+        if not s["direct_only"]:
+            return routes
+        direct = self.direct_pairs(now)
+        return [route for route in routes if route in direct]
+
+    def _learn_direct(self, conn, now: str, origin: str, dest: str, result: dict, flights: list[dict]):
+        """Note what one answered search showed about nonstop flying.
+
+        The scanner says how many nonstop flights the page listed for the route ("nonstop")
+        and which city pairs it showed flown nonstop ("legs"), on any fare. An older scanner
+        says neither; then only the GoWild flights it found are gone by."""
+        seen = set()
+        legs = result.get("legs")
+        for pair in (legs if isinstance(legs, list) else [])[:200]:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                seen.add((str(pair[0]).upper(), str(pair[1]).upper()))
+        for flight in flights:
+            seen.update(flight_legs(origin, dest, flight))
+        counted = result.get("nonstop")
+        if isinstance(counted, int) and not isinstance(counted, bool) and counted > 0:
+            seen.add((origin, dest))
+        seen = {(a, b) for a, b in seen if is_code(a) and is_code(b) and a != b}
+        conn.executemany(
+            "INSERT INTO direct_routes (origin, destination, seen_at, misses) VALUES (?, ?, ?, 0) "
+            "ON CONFLICT(origin, destination) DO UPDATE SET seen_at = excluded.seen_at, misses = 0",
+            [(a, b, now) for a, b in sorted(seen)])
+        if (origin, dest) in seen:
+            conn.execute("UPDATE direct_routes SET looked_at = ? WHERE origin = ? AND destination = ?",
+                         (now, origin, dest))
+        else:
+            conn.execute(
+                "INSERT INTO direct_routes (origin, destination, looked_at, misses) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(origin, destination) DO UPDATE SET "
+                "looked_at = excluded.looked_at, misses = misses + 1", (origin, dest, now))
+
+    def _direct_rows(self) -> dict:
+        return {(r["origin"], r["destination"]): r for r in self._conn().execute(
+            "SELECT origin, destination, seen_at, looked_at, misses FROM direct_routes")}
+
+    def _to_learn(self, s: dict, now: datetime, looking: dict) -> list[tuple[str, str]]:
+        """With "nonstop routes only": the routes due one search to find out whether they fly
+        nonstop. A city someone is looking at goes first, then routes never looked at ahead
+        of ones looked at before, then the routes that matter most."""
+        if not s["direct_only"]:
+            return []
+        routes, _ = self.routes(s["scope"])
+        rows = self._direct_rows()
+        fresh = iso(now - timedelta(days=DIRECT_DAYS))
+        again = [iso(now - timedelta(days=days)) for days in LOOK_AGAIN_DAYS]
+        score = self._scorer()
+        due = []
+        for route in routes:
+            row, looked = rows.get(route), 0
+            if row is not None:
+                if row["seen_at"] and row["seen_at"] >= fresh:
+                    continue    # flies nonstop: the ordinary rounds keep it fresh
+                if row["looked_at"]:
+                    if row["looked_at"] > again[min(max(row["misses"], 1), len(again)) - 1]:
+                        continue    # looked not long ago and found none
+                    looked = 1
+            due.append((route[0] not in looking, looked, -score(route), route))
+        due.sort()
+        return [route for *_, route in due]
+
+    def direct_view(self, s: dict, now: datetime) -> dict:
+        """Where finding the nonstop routes stands, for the chosen cities."""
+        routes, _ = self.routes(s["scope"])
+        rows = self._direct_rows()
+        fresh = iso(now - timedelta(days=DIRECT_DAYS))
+        known = unknown = none = 0
+        for route in routes:
+            row = rows.get(route)
+            if row is not None and row["seen_at"] and row["seen_at"] >= fresh:
+                known += 1
+            elif row is None or not row["looked_at"]:
+                unknown += 1
+            else:
+                none += 1
+        return {"on": bool(s["direct_only"]), "days": DIRECT_DAYS, "every": LEARN_EVERY,
+                "routes": len(routes), "known": known, "unknown": unknown, "none": none,
+                "due": len(self._to_learn(s, now, {}))}
+
+    def _scorer(self):
+        """How much a route matters, as a function of the route: the cities people look up
+        most, and the routes that have actually had GoWild seats. Worked out every two minutes."""
+        memo = self._memo.get("score")
+        if memo and time.monotonic() - memo[0] < 120:
+            return memo[1]
         conn = self._conn()
         looks = {r["origin"]: r["n"] for r in conn.execute(
             "SELECT origin, SUM(lookups) AS n FROM usage_daily WHERE day >= ? GROUP BY origin",
@@ -513,8 +675,24 @@ class BackOffice:
                 demand = 0.25 * size(origin) + 4.0 * looks.get(origin, 0) / total
             return demand * math.sqrt(size(dest)) * (1.0 + 2.0 * hit_rate.get(route, 0.0))
 
+        self._memo["score"] = (time.monotonic(), score)
+        return score
+
+    def popular(self, settings: dict | None = None, routes: list | None = None) -> list[tuple[str, str]]:
+        """The routes worth re-checking most often, out of the ones the scanner covers."""
+        s = settings or self.settings()
+        count = s["popular_routes"]
+        if count <= 0:
+            return []
+        if routes is None:
+            routes = self.covered(s)
+        key = (count, s["scope"], bool(s["direct_only"]), len(routes))
+        memo = self._memo.get("popular")
+        if memo and memo[0] == key and time.monotonic() - memo[1] < 120:
+            return memo[2]
+        score = self._scorer()
         ranked = sorted(routes, key=lambda r: (-score(r), r))[:count]
-        self._memo["popular"] = ((count, s["scope"]), time.monotonic(), ranked)
+        self._memo["popular"] = (key, time.monotonic(), ranked)
         return ranked
 
     # ── deciding what to scan next ──────────────────────────────────────────
@@ -555,17 +733,18 @@ class BackOffice:
     def _tiers(self, s: dict, now: datetime):
         """The routes to cover, split three ways: the popular ones, the other routes from
         cities someone is looking at, and everything else."""
-        popular = self.popular(s)
+        routes = self.covered(s, now)
+        popular = self.popular(s, routes)
         popular_set = set(popular)
         looking = self.looking_at(now)
-        routes, _ = self.routes(s["scope"])
         wanted = [r for r in routes if r not in popular_set and r[0] in looking]
         rest = [r for r in routes if r not in popular_set and r[0] not in looking]
         return popular, wanted, rest
 
     def _due(self, s: dict, now: datetime):
         """Searches that are overdue, most overdue first: (popular routes, other routes from
-        cities someone is looking at, everything else)."""
+        cities someone is looking at, everything else), and then the routes due one search to
+        find out whether they fly nonstop."""
         dates = [self.day(0), self.day(1)]
         attempts = self._attempts(dates)
         lease_cutoff = iso(now - timedelta(minutes=LEASE_MINUTES))
@@ -587,9 +766,20 @@ class BackOffice:
             found.sort()
             return [(origin, dest, date) for _, _, date, origin, dest in found]
 
+        # Finding out takes one search, for tomorrow. One that failed is not tried again
+        # for an hour, so a route that will not load cannot hold up the others.
+        learn, tried = [], iso(now - timedelta(minutes=max(60, s["all_minutes"])))
+        for origin, dest in self._to_learn(s, now, self.looking_at(now)):
+            row = attempts.get((origin, dest, dates[1]))
+            if row is not None and ((row["leased_at"] and row["leased_at"] > lease_cutoff)
+                                    or (row["attempted_at"] or "") >= tried):
+                continue
+            learn.append((origin, dest, dates[1]))
+
         return (overdue(popular, s["popular_minutes"]),
                 overdue(wanted, s["all_minutes"]),
-                overdue(rest, s["all_minutes"]))
+                overdue(rest, s["all_minutes"]),
+                learn)
 
     def pause_state(self) -> dict:
         until = parse_iso(self._meta_get("pause_until"))
@@ -629,17 +819,47 @@ class BackOffice:
             out["wait"] = 5
             return out
 
+        # The speed limit: one search at a time, the same gap between each.
+        limit = int(s["searches_per_hour"] or 0)
+        if limit:
+            out["tabs"] = 1
+            gap = 3600.0 / limit
+            last = parse_iso(self._meta_get("limit_last"))
+            since = (now - last).total_seconds() if last else None
+            if since is not None and 0 <= since < gap:
+                out.update(limited=True, wait=int(max(5, min(60, gap - since))))
+                return out
+
         with self._lock:  # two scanners must not be handed the same search
-            due_popular, due_wanted, due_rest = self._due(s, now)
+            due_popular, due_wanted, due_rest, due_learn = self._due(s, now)
             n = max(1, min(int(capacity or 1), 60))
-            # Popular routes go first, but never take the whole batch while anything else
-            # is waiting. Then the cities someone is looking at, then the background sweep.
-            share = n if not (due_wanted or due_rest) else max(1, math.ceil(n * 0.6))
-            take = [(r, "popular") for r in due_popular[:share]]
-            take += [(r, "wanted") for r in due_wanted[: n - len(take)]]
-            take += [(r, "all") for r in due_rest[: n - len(take)]]
-            if len(take) < n:
-                take += [(r, "popular") for r in due_popular[share: share + n - len(take)]]
+            # Searches handed out since the last one spent on finding out about a route.
+            others = int(self._meta_get("learn_since", 0) or 0)
+            if limit:
+                turn = int(self._meta_get("limit_turn", 0) or 0)
+                if due_learn and others + 1 >= LEARN_EVERY:
+                    take = [(due_learn[0], "learn")]
+                else:
+                    # Popular routes first, most overdue first; every third search goes to a
+                    # city someone is looking at, so a lookup is never left waiting for hours.
+                    turn = (turn + 1) % 3
+                    queues = [(due_popular, "popular"), (due_wanted, "wanted"), (due_rest, "all"),
+                              (due_learn, "learn")]
+                    if turn == 0:
+                        queues[0], queues[1] = queues[1], queues[0]
+                    take = next(([(queue[0], tier)] for queue, tier in queues if queue), [])
+            else:
+                # Popular routes go first, but never take the whole batch while anything else
+                # is waiting. Then the cities someone is looking at, then the background sweep.
+                # Finding out gets its share of the batch, and whatever the others leave over.
+                room = n - min(len(due_learn), (others + n) // LEARN_EVERY)
+                share = room if not (due_wanted or due_rest) else min(room, max(1, math.ceil(room * 0.6)))
+                take = [(r, "popular") for r in due_popular[:share]]
+                take += [(r, "wanted") for r in due_wanted[: room - len(take)]]
+                take += [(r, "all") for r in due_rest[: room - len(take)]]
+                if len(take) < room:
+                    take += [(r, "popular") for r in due_popular[share: share + room - len(take)]]
+                take += [(r, "learn") for r in due_learn[: n - len(take)]]
             if not take:
                 out["wait"] = 10
                 return out
@@ -651,6 +871,12 @@ class BackOffice:
                     "VALUES (?, ?, ?, ?) ON CONFLICT(origin, destination, date) "
                     "DO UPDATE SET leased_at = excluded.leased_at",
                     (origin, dest, date, leased_at))
+            if limit:
+                self._meta_set("limit_turn", turn, commit=False)
+                self._meta_set("limit_last", leased_at, commit=False)
+            learning = any(tier == "learn" for _, tier in take)
+            self._meta_set("learn_since", 0 if learning else min(LEARN_EVERY - 1, others + len(take)),
+                           commit=False)
             conn.commit()
         out["routes"] = [{"origin": o, "destination": d, "date": date, "tier": tier}
                          for (o, d, date), tier in take]
@@ -661,6 +887,7 @@ class BackOffice:
         """Take in what a scanner found for the searches it was given."""
         now = iso(self.now())
         conn = self._conn()
+        cap = self.fare_cap()
         ok = blocked = errors = skipped = found = 0
         flights, scanned = [], []
         for result in results or []:
@@ -682,10 +909,12 @@ class BackOffice:
             if status == "ok":
                 ok += 1
                 mine = [f for f in (result.get("flights") or []) if isinstance(f, dict)]
-                count = len(mine)
+                # Every flight is kept, but only the ones the app shows count as found.
+                count = len(mine) if cap is None else sum(1 for f in mine if _fare(f) <= cap)
                 found += count
                 flights.extend(mine)
                 scanned.append({"origin": origin, "destination": dest, "date": date})
+                self._learn_direct(conn, now, origin, dest, result, mine)
                 conn.execute(
                     "INSERT INTO route_stats (origin, destination, scans, hits, last_hit_at) "
                     "VALUES (?, ?, 1, ?, ?) ON CONFLICT(origin, destination) DO UPDATE SET "
@@ -814,6 +1043,10 @@ class BackOffice:
         per_minute = None
         if last["seconds"] and last["timed"]:
             per_minute = last["timed"] / (last["seconds"] / 60.0)
+        # With a speed limit the pace is the limit, however fast one search runs.
+        limit_per_minute = s["searches_per_hour"] / 60.0 if s["searches_per_hour"] else None
+        if limit_per_minute and per_minute:
+            per_minute = min(per_minute, limit_per_minute)
 
         # Searches a minute needed to keep the popular routes and the cities being looked at
         # on time. The background sweep gets whatever is left.
@@ -826,14 +1059,19 @@ class BackOffice:
 
         # One line per departure city.
         max_age = iso(now - timedelta(minutes=s["max_age_minutes"]))
+        cap = self.fare_cap(s)
         shown = {(r["origin"], r["date"]): r["n"] for r in conn.execute(
             "SELECT origin, date, COUNT(*) AS n FROM flights WHERE date IN (?, ?) AND scanned_at > ? "
-            "GROUP BY origin, date", (dates[0], dates[1], max_age))}
+            "AND (? IS NULL OR gowild_fare <= ?) GROUP BY origin, date",
+            (dates[0], dates[1], max_age, cap, cap))}
         all_cutoff = iso(now - timedelta(minutes=late))
+        kept = set(popular) | set(wanted) | set(everything_else)   # the routes the scanner keeps fresh
         cities: dict = {}
         for origin, dest in routes:
             city = cities.setdefault(origin, {"origin": origin, "routes": 0, "searches": 0,
                                               "on_time": 0, "never": 0, "newest": None})
+            if (origin, dest) not in kept:
+                continue
             city["routes"] += 1
             for date in dates:
                 city["searches"] += 1
@@ -865,10 +1103,17 @@ class BackOffice:
             "dates": dates,
             "markets": {**self.markets_info(), "guessed": guessed},
             "scope_routes": {name: len(self.routes(name)[0]) for name in ("top", "app", "network")},
+            "direct": self.direct_view(s, now),
             "tiers": tiers,
             "hour": {"searches": last["searches"], "ok": last["ok"], "blocked": last["blocked"],
                      "errors": last["errors"], "flights": last["flights"]},
             "per_minute": per_minute,
+            "limit_per_minute": limit_per_minute,
+            "hours": [dict(r) for r in conn.execute(
+                "SELECT substr(at, 1, 13) AS hour, SUM(searches) AS searches, SUM(ok) AS ok, "
+                "SUM(blocked) AS blocked, SUM(errors) AS errors, SUM(flights) AS flights "
+                "FROM scan_batches WHERE at >= ? GROUP BY substr(at, 1, 13) ORDER BY hour DESC",
+                (iso(now - timedelta(hours=24)),))],
             "needed_per_minute": need,
             "sweep_minutes": sweep_minutes,
             "popular": [f"{o}-{d}" for o, d in popular],
@@ -914,14 +1159,17 @@ class BackOffice:
 
     def mirror_export(self, after=0, dataset: str = "", limit=400) -> dict:
         """Private server: what a public copy needs, given the change number it has reached."""
-        mine = self.dataset_id()
+        s, now = self.settings(), self.now()
+        cap = self.fare_cap(s)
+        # The cap is part of the list's name: change it and every public copy starts over,
+        # so flights it should no longer show are gone from there too.
+        mine = self.dataset_id() + (f"-f{int(cap)}" if cap is not None else "")
         try:
             after, limit = max(0, int(after or 0)), int(limit or 400)
         except (TypeError, ValueError):
             after, limit = 0, 400
         reset = after == 0 or dataset != mine
-        out = self.cache.changes_since(0 if reset else after, limit)
-        s, now = self.settings(), self.now()
+        out = self.cache.changes_since(0 if reset else after, limit, max_fare=cap)
         seen = parse_iso((self._meta_get("worker_seen") or {}).get("at"))
         active = bool(s["scanner_enabled"] and not self.pause_state()["paused"]
                       and seen and now - seen <= timedelta(minutes=3))

@@ -21,7 +21,8 @@
     };
     const LIMITS = {   // the same limits the server checks
         popular_minutes: [1, 120], all_minutes: [5, 1440], popular_routes: [0, 200], tabs: [1, 8],
-        max_age_minutes: [5, 1440], donate_amount: [1, 500],
+        searches_per_hour: [0, 3600],
+        max_age_minutes: [5, 1440], max_fare: [0, 2000], donate_amount: [1, 500],
     };
 
     let state = null;        // the last answer from /api/admin/state
@@ -105,6 +106,8 @@
     const ago = (minutes) => (minutes == null ? 'never' : minutes < 1 ? 'just now' : span(minutes) + ' ago');
     const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const dateTime = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    // "2026-12-13T21" (an hour on the server's UTC clock) as this device's day and hour.
+    const hourLabel = (stamp) => new Date(stamp + ':00:00Z').toLocaleString([], { weekday: 'short', hour: 'numeric' });
 
     function dayLabel(ymd, withWeekday) {
         const [y, m, d] = ymd.split('-').map(Number);
@@ -453,7 +456,8 @@
         const status = scannerStatus(sc);
         const tiers = sc.tiers;
         const measured = sc.per_minute;
-        const speed = measured || set.tabs * 6;
+        const limit = set.searches_per_hour;           // 0 = no speed limit
+        const speed = limit ? Math.min(measured || limit / 60, limit / 60) : measured || set.tabs * 6;
         const late = 2 * set.all_minutes;             // "every 30 to 60 minutes"
         const pace = span(set.all_minutes) + ' to ' + span(late);
         const popularLoad = set.popular_minutes ? tiers.popular.searches / set.popular_minutes : 0;
@@ -465,6 +469,10 @@
         const looking = sc.looking || [];
         const keepsUp = speed >= sc.needed_per_minute;
         const counts = sc.scope_routes || {};
+        const direct = sc.direct || { on: false };
+        const finding = direct.on && direct.due > 0;    // one search in so many goes to finding out
+        const useful = limit ? limit * (finding ? 1 - 1 / direct.every : 1) : 0;   // searches an hour left for the rest
+        const directBox = h('input', { type: 'checkbox', id: 'f-direct_only', checked: !!set.direct_only });
 
         const scopeName = 'f-scope';
         const scopeOption = (value, label, hint) => h('label', { class: 'check' },
@@ -482,21 +490,34 @@
                         'Chosen for you: the cities people look up most and the routes that most often have GoWild seats.'),
             numberField('tabs', 'Searches running at once', 'at a time',
                         "More is faster, but makes it more likely that Frontier's site starts refusing searches."),
+            numberField('searches_per_hour', "Search Frontier's site at most", 'times an hour',
+                        'Use 0 for no limit. With a limit the scanner does one search at a time, evenly spaced. The most overdue popular route goes first, and every third search goes to a city someone is looking at.'),
             numberField('max_age_minutes', 'Stop showing a flight after', 'minutes without a fresh check',
                         'The app shows when each flight was last checked. Older ones than this are hidden.'),
+            numberField('max_fare', 'Only show flights that cost', 'dollars or less',
+                        'At 16, only nonstop flights show: a GoWild seat on a nonstop costs about $15, and one with a layover costs more because each leg adds its own taxes. Flights abroad also cost more. Use 0 to show every GoWild flight.'),
             { key: 'scope', read: () => (scopeBox.querySelector('input:checked') || {}).value || set.scope,
               el: h('div', { class: 'field full' }, h('div', { class: 'label' }, 'Which routes to cover'), scopeBox,
                     h('div', { class: 'hint' }, 'Fewer routes means each one is checked more often.')) },
+            { key: 'direct_only', read: () => directBox.checked,
+              el: h('div', { class: 'field full' },
+                    h('label', { class: 'check' }, directBox, h('span', null, 'Only search routes that fly nonstop')),
+                    h('div', { class: 'hint' }, "A GoWild seat on a trip with a layover never costs $16, so searching for one is wasted. Frontier's route list does not say which routes fly nonstop, so the scanner finds out as it goes: one search in " +
+                        n(direct.every || 4) + ' goes to a route it has not looked at yet. Switched off, every route above is searched.')) },
         ];
 
-        const explain = 'Popular routes are checked every ' + span(set.popular_minutes) +
+        const explain = (limit ? 'The speed limit comes first: at most ' + n(limit) + (limit === 1 ? ' search' : ' searches') +
+            ' an hour. The times that follow are targets, met only as far as the limit allows. ' : '') +
+            (direct.on ? 'Only routes seen flying nonstop are searched. ' : '') +
+            'Popular routes are checked every ' + span(set.popular_minutes) +
             ". When someone looks up a city in the app, the rest of that city's routes go to the front of the line and are checked again every " +
             pace + ' for the next hour. Everything else is checked in the background, longest wait first. ' +
             "The app shows people how long ago each flight was checked and points them to Frontier's site for anything newer.";
         const behind = speed < popularLoad
             ? h('div', { class: 'banner is-warning gap' }, h('span', null,
-                'At this speed the popular routes cannot all be checked every ' + span(set.popular_minutes) +
-                '. They still go first. Treat fewer routes as popular, or check them less often.'))
+                (limit ? 'At this limit' : 'At this speed') + ' the popular routes cannot all be checked every ' + span(set.popular_minutes) +
+                (limit ? '. They still go first, most overdue first.'
+                       : '. They still go first. Treat fewer routes as popular, or check them less often.')))
             : !keepsUp
             ? h('div', { class: 'banner is-warning gap' }, h('span', null,
                 'More cities are being looked at right now than one connection can keep at this pace, so their checks are running past ' +
@@ -518,21 +539,46 @@
                          looking.length ? 'The cities being looked at have no other routes to check.'
                                         : 'Nobody has looked up a city in the last hour.',
                          looking.map((c) => c.origin).join(', ')),
-                tierCard('Everything else · in the background', tiers.all, 'Nothing else to check.')),
+                tierCard((direct.on ? 'Other nonstop routes' : 'Everything else') + ' · in the background', tiers.all,
+                         direct.on && !direct.known ? 'No nonstop routes are known yet. The scanner is finding them.' : 'Nothing else to check.')),
             card('Can it keep up?',
                 h('div', { class: 'tiles' },
-                    tile('Speed', [measured ? (Math.round(measured * 10) / 10) : 'about ' + n(speed), h('small', null, ' a minute')],
-                         measured ? 'searches, measured over the last hour' : 'estimate: about 6 searches a minute for each one running'),
-                    tile('Popular routes use', [n(Math.ceil(popularLoad)), h('small', null, ' a minute')],
-                         'leaves about ' + n(Math.floor(leftForRest)) + ' a minute for everything else'),
-                    tile('Cities it can keep at ' + pace, 'about ' + n(canHold),
-                         looking.length === 1 ? '1 is being looked at now' : n(looking.length) + ' are being looked at now'),
-                    tile('One lap of everything else', pass == null ? 'on hold' : 'about ' + span(pass),
-                         pass == null ? 'the cities being looked at are using the whole scanner' : 'the cities nobody is looking at')),
+                    limit
+                        ? tile('Speed', [n(limit), h('small', null, ' an hour')],
+                               'the limit set below: one search about every ' + span(60 / limit))
+                        : tile('Speed', [measured ? (Math.round(measured * 10) / 10) : 'about ' + n(speed), h('small', null, ' a minute')],
+                               measured ? 'searches, measured over the last hour' : 'estimate: about 6 searches a minute for each one running'),
+                    limit ? [
+                        tile('Each popular route', tiers.popular.searches
+                                 ? 'about every ' + span(tiers.popular.searches / (useful / 60))
+                                 : direct.on ? 'none known yet' : 'none set',
+                             finding ? 'at this limit, with one search in ' + n(direct.every) + ' going to finding nonstop routes'
+                                     : 'how often it is checked at this limit'),
+                        tile('Everything else', 'waits',
+                             'popular routes and cities being looked at use the whole limit'),
+                    ] : [
+                        tile('Popular routes use', [n(Math.ceil(popularLoad)), h('small', null, ' a minute')],
+                             'leaves about ' + n(Math.floor(leftForRest)) + ' a minute for everything else'),
+                        tile('Cities it can keep at ' + pace, 'about ' + n(canHold),
+                             looking.length === 1 ? '1 is being looked at now' : n(looking.length) + ' are being looked at now'),
+                        tile('One lap of everything else', pass == null ? 'on hold' : 'about ' + span(pass),
+                             pass == null ? 'the cities being looked at are using the whole scanner' : 'the cities nobody is looking at'),
+                    ]),
                 h('p', { class: 'sub gap' }, explain),
                 behind,
                 tooOld,
                 h('p', { class: 'note' }, "More computers on the same internet connection would not make this faster. The PC is not the limit: Frontier's site is, and it sees one connection.")),
+            direct.on ? card('Nonstop routes',
+                h('div', { class: 'tiles' },
+                    tile('Fly nonstop', n(direct.known), 'routes the scanner keeps checking'),
+                    tile('Not looked at yet', n(direct.unknown), direct.unknown ? 'one look each, the biggest routes first' : 'every route has had a look'),
+                    tile('No nonstop found', n(direct.none), 'looked at again from time to time')),
+                h('p', { class: 'sub gap' }, "Frontier's route list names " + plural(direct.routes, 'route') +
+                  ' for these cities, most of them only with a change of planes, and does not say which fly nonstop. ' +
+                  'The scanner learns it from what the searches show: a nonstop flight listed for the route, or a one-stop trip, which is two nonstop flights. ' +
+                  'So most searches teach it several routes at once.'),
+                h('p', { class: 'note' }, 'A route counts as nonstop for ' + n(direct.days) +
+                  ' days after a nonstop flight was last seen on it. To search every route again, untick "Only search routes that fly nonstop" below.')) : null,
             card('Pace', h('p', { class: 'sub' }, 'Changes take effect on the next round of searches.'),
                  settingsForm(parts, null, 'Save pace')),
             card('Departure cities',
@@ -558,6 +604,12 @@
                 sc.popular.length
                     ? h('div', { class: 'chips' }, sc.popular.map((route) => h('span', { class: 'chip' }, route.replace('-', ' → '))))
                     : h('p', { class: 'empty' }, 'None. Set "Routes treated as popular" above zero to use this.')),
+            card('Hour by hour, last 24 hours', (sc.hours || []).length
+                ? table(['Hour', ['Searches', 'num'], ['Worked', 'num'], ['Refused', 'num'], ['Failed', 'num'], ['Flights', 'num']],
+                        sc.hours.map((x) => [h('span', { class: 'nowrap' }, hourLabel(x.hour)), n(x.searches), n(x.ok),
+                                             n(x.blocked), n(x.errors), n(x.flights)]))
+                : h('p', { class: 'empty' }, 'No searches in the last 24 hours.'),
+                h('p', { class: 'note' }, 'Worked: Frontier\'s site answered the search. Failed: it gave no flight data. Refused: it showed its bot check.')),
             card('Latest rounds', sc.batches.length
                 ? table(['When', ['Searches', 'num'], ['Worked', 'num'], ['Refused', 'num'], ['Failed', 'num'],
                          ['Flights', 'num'], ['Took', 'num hide-s']],

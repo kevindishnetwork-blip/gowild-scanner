@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import config  # noqa: E402
 import actions_scanner  # noqa: E402
 import local_scanner  # noqa: E402
-from backoffice import AdminAuth, AuthError, BackOffice, RateLimiter, parse_iso  # noqa: E402
+from backoffice import (AdminAuth, AuthError, BackOffice, DIRECT_DAYS, RateLimiter, flight_legs, iso,  # noqa: E402
+                        parse_iso)
 
 MARKETS = [
     {"fromStation": "DEN", "toStations": ["LAS", "LAX", "MCO", "XNA"]},
@@ -121,7 +122,9 @@ class DonationTests(OfficeCase):
 class ScheduleTests(OfficeCase):
     def setUp(self):
         super().setUp()
-        self.office.update_settings({"scanner_enabled": True, "popular_routes": 2})
+        # These are about the order of the work, so the speed limit is off here.
+        self.office.update_settings({"scanner_enabled": True, "popular_routes": 2, "searches_per_hour": 0,
+                                     "direct_only": False})
 
     def take(self, n=60):
         return self.office.next_batch("test", n)["routes"]
@@ -351,6 +354,290 @@ class ScheduleTests(OfficeCase):
         self.assertEqual(view["batches"][0]["worker"], "github-actions-g0")
 
 
+class SpeedLimitTests(OfficeCase):
+    """The speed limit: so many searches an hour, one at a time, evenly spaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.office.update_settings({"scanner_enabled": True, "popular_routes": 2, "direct_only": False})
+        self.office.set_markets(MARKETS)
+
+    def ask(self, n=24):
+        return self.office.next_batch("test", n)
+
+    def finish(self, routes, status="ok"):
+        return self.office.record_results("test", [
+            {"origin": r["origin"], "destination": r["destination"], "date": r["date"],
+             "status": status, "flights": []} for r in routes], seconds=20)
+
+    def test_a_new_install_starts_slow(self):
+        self.assertEqual(self.office.settings()["searches_per_hour"], 8)
+
+    def test_one_search_at_a_time_with_the_same_gap_between(self):
+        first = self.ask()
+        self.assertEqual(len(first["routes"]), 1)
+        self.assertEqual(first["tabs"], 1)               # one page on Frontier's site, not four
+        self.finish(first["routes"])
+        again = self.ask()
+        self.assertEqual(again["routes"], [])
+        self.assertTrue(again["limited"])
+        self.assertTrue(5 <= again["wait"] <= 60)
+        self.later(7)                                    # 8 an hour is one every 7.5 minutes
+        self.assertEqual(self.ask()["routes"], [])
+        self.later(0.5)
+        self.assertEqual(len(self.ask()["routes"]), 1)
+
+    def test_an_hour_of_asking_gets_exactly_the_limit(self):
+        for limit in (5, 8, 10):
+            self.office.update_settings({"searches_per_hour": limit})
+            self.office._meta_set("limit_last", None)
+            handed = 0
+            for _ in range(120):                         # a scanner asking every 30 seconds
+                batch = self.ask()["routes"]
+                handed += len(batch)
+                self.finish(batch)
+                self.later(0.5)
+            self.assertEqual(handed, limit, limit)
+
+    def test_popular_first_and_every_third_search_for_a_city_being_looked_at(self):
+        popular = self.office.popular()
+        city = next(c for c in ("LAS", "LAX", "DEN") if all(origin != c for origin, _ in popular))
+        tiers = []
+        for _ in range(6):
+            self.office.record_lookup(city)              # someone keeps looking
+            batch = self.ask()["routes"]
+            tiers += [r["tier"] for r in batch]
+            self.finish(batch)
+            self.later(8)
+        self.assertEqual(tiers, ["popular", "popular", "wanted"] * 2)
+
+    def test_no_limit_gives_the_full_batch_again(self):
+        self.office.update_settings({"searches_per_hour": 0})
+        batch = self.ask(6)
+        self.assertEqual(len(batch["routes"]), 6)
+        self.assertEqual(batch["tabs"], 4)
+        self.assertNotIn("limited", batch)
+
+    def test_the_pause_still_comes_first(self):
+        for _ in range(3):                               # three failed searches in a row
+            batch = self.ask()["routes"]
+            self.finish(batch, status="error")
+            self.later(8)
+        paused = self.ask()
+        self.assertEqual(paused["routes"], [])
+        self.assertIn("paused_until", paused)
+
+    def test_the_back_office_shows_the_limit_and_the_day_hour_by_hour(self):
+        for _ in range(3):
+            batch = self.ask()["routes"]
+            self.finish(batch)
+            self.later(40)                               # spills into the next hours
+        view = self.office.scanner_view()
+        self.assertAlmostEqual(view["limit_per_minute"], 8 / 60)
+        self.assertLessEqual(view["per_minute"], 8 / 60 + 1e-9)
+        self.assertEqual([h["hour"] for h in view["hours"]], ["2026-12-13T19", "2026-12-13T18"])
+        self.assertEqual([(h["searches"], h["ok"], h["errors"]) for h in view["hours"]], [(1, 1, 0), (2, 2, 0)])
+        self.office.update_settings({"searches_per_hour": 0})
+        self.assertIsNone(self.office.scanner_view()["limit_per_minute"])
+
+
+class DirectRoutesTests(OfficeCase):
+    """Nonstop routes only: the scanner finds out which routes fly nonstop and searches those."""
+
+    NEXT = "2026-12-14"
+
+    def setUp(self):
+        super().setUp()
+        self.office.update_settings({"scanner_enabled": True, "popular_routes": 2, "searches_per_hour": 0})
+        self.office.set_markets(MARKETS)
+        self.routes = self.office.routes("app")[0]
+
+    def report(self, origin, dest, nonstop=None, legs=None, flights=(), status="ok", date=None):
+        result = {"origin": origin, "destination": dest, "date": date or self.NEXT, "status": status,
+                  "flights": list(flights)}
+        if nonstop is not None:
+            result["nonstop"] = nonstop
+        if legs is not None:
+            result["legs"] = legs
+        return self.office.record_results("test", [result], seconds=5)
+
+    def row(self, origin, dest):
+        found = self.office._conn().execute(
+            "SELECT seen_at, looked_at, misses FROM direct_routes WHERE origin = ? AND destination = ?",
+            (origin, dest)).fetchone()
+        return None if found is None else dict(found)
+
+    def covered(self):
+        return self.office.covered(self.office.settings())
+
+    def to_learn(self, looking=()):
+        return self.office._to_learn(self.office.settings(), self.office.now(), dict.fromkeys(looking, "x"))
+
+    def ask(self, n=1):
+        return self.office.next_batch("test", n)["routes"]
+
+    def test_it_is_on_to_start_and_nothing_is_known_yet(self):
+        self.assertTrue(self.office.settings()["direct_only"])
+        self.assertEqual(self.covered(), [])
+        self.assertEqual(self.office.popular(), [])
+        view = self.office.scanner_view()["direct"]
+        self.assertEqual((view["on"], view["known"], view["none"]), (True, 0, 0))
+        self.assertEqual(view["unknown"], len(self.routes))
+        self.assertEqual(view["routes"], len(self.routes))
+
+    def test_a_nonstop_listed_for_the_route_makes_it_one(self):
+        self.report("DEN", "LAS", nonstop=2)
+        self.assertEqual(self.office.direct_pairs(), {("DEN", "LAS")})
+        self.assertEqual(self.covered(), [("DEN", "LAS")])
+        self.assertEqual(self.row("DEN", "LAS"), {"seen_at": iso(self.clock), "looked_at": iso(self.clock), "misses": 0})
+
+    def test_a_one_stop_trip_is_two_nonstop_flights(self):
+        self.report("DEN", "MCO", nonstop=0, legs=[["DEN", "LAS"], ["LAS", "MCO"], ["den", "lax"], ["DEN", "DEN"], "junk"])
+        self.assertEqual(self.office.direct_pairs(), {("DEN", "LAS"), ("LAS", "MCO"), ("DEN", "LAX")})
+        self.assertEqual(set(self.covered()), {("DEN", "LAS"), ("DEN", "LAX")})   # LAS to MCO is not on the route list
+        self.assertEqual(self.row("DEN", "MCO"), {"seen_at": None, "looked_at": iso(self.clock), "misses": 1})
+        self.assertIsNone(self.row("DEN", "LAS")["looked_at"])                # seen, but not searched itself
+
+    def test_the_gowild_flights_found_teach_it_too(self):
+        """An older scanner does not say what it saw; the flights it found still do."""
+        via = {**flight("DEN", "MCO", self.NEXT, "F9 7"), "gowild_fare": 25.21, "stops": 1, "stops_text": "1 Stop LAS"}
+        self.report("DEN", "MCO", flights=[via])
+        self.report("DEN", "LAX", flights=[flight("DEN", "LAX", self.NEXT)])
+        self.report("LAX", "DEN")
+        self.assertEqual(self.office.direct_pairs(), {("DEN", "LAS"), ("LAS", "MCO"), ("DEN", "LAX")})
+        self.assertEqual((self.row("DEN", "MCO")["misses"], self.row("LAX", "DEN")["misses"]), (1, 1))
+        self.assertEqual(self.row("DEN", "LAX")["misses"], 0)
+
+    def test_a_flight_record_is_read_only_when_it_is_plain(self):
+        legs = lambda stops, text: flight_legs("DEN", "MCO", {"stops": stops, "stops_text": text})
+        self.assertEqual(legs(0, "Nonstop"), [("DEN", "MCO")])
+        self.assertEqual(legs(0, ""), [("DEN", "MCO")])
+        self.assertEqual(legs(1, "1 Stop PHX"), [("DEN", "PHX"), ("PHX", "MCO")])
+        self.assertEqual(legs(1, "1 stop phx"), [("DEN", "PHX"), ("PHX", "MCO")])
+        self.assertEqual(legs(2, "2 Stops"), [])
+        self.assertEqual(legs(1, "Nonstop"), [])             # says both: believe neither
+        self.assertEqual(legs(0, "1 Stop PHX"), [])
+        self.assertEqual(legs(1, "1 Stop"), [])
+
+    def test_only_nonstop_routes_are_kept_fresh_and_the_rest_get_one_look(self):
+        self.report("DEN", "LAS", nonstop=1)
+        batch = self.ask(60)
+        kept = [r for r in batch if r["tier"] != "learn"]
+        looks = [r for r in batch if r["tier"] == "learn"]
+        self.assertEqual({(r["origin"], r["destination"]) for r in kept}, {("DEN", "LAS")})
+        self.assertEqual(len(kept), 1)                        # today; tomorrow was the search just reported
+        self.assertEqual({r["date"] for r in looks}, {self.NEXT})
+        self.assertNotIn(("DEN", "LAS"), {(r["origin"], r["destination"]) for r in looks})
+        self.assertEqual(len(looks), min(59, len(self.routes) - 1))
+        self.assertEqual(len({(r["origin"], r["destination"]) for r in looks}), len(looks))
+
+    def test_under_the_speed_limit_one_search_in_four_finds_out(self):
+        self.office.update_settings({"searches_per_hour": 8})
+        self.report("DEN", "LAS", nonstop=1)
+        self.report("LAX", "DEN", nonstop=1)
+        tiers = []
+        for _ in range(8):
+            self.later(8)
+            (route,) = self.ask(24)
+            tiers.append(route["tier"])
+            self.report(route["origin"], route["destination"], nonstop=int(route["tier"] != "learn"), date=route["date"])
+        self.assertEqual(tiers, ["popular", "popular", "popular", "learn"] * 2)
+        self.assertEqual(self.office.scanner_view()["direct"]["none"], 2)
+
+    def test_at_full_speed_a_quarter_of_each_round_finds_out(self):
+        for dest in ("DEN", "LAS", "LAX", "ATL", "PHX", "MIA", "DFW", "ORD", "IAH", "SFO", "SEA", "EWR"):
+            self.report("MCO", dest, nonstop=1, date="2026-12-01")     # a day no longer searched
+        tiers = [r["tier"] for r in self.ask(12)]
+        self.assertEqual(tiers.count("learn"), 3)
+        self.assertEqual(tiers.count("popular"), 4)                    # two popular routes, both days
+        self.assertEqual(tiers.count("all"), 5)
+        tiers = [r["tier"] for r in self.ask(12)]                      # nothing popular left to do
+        self.assertEqual((tiers.count("learn"), tiers.count("all")), (3, 9))
+
+    def test_finding_out_starts_with_the_city_someone_is_looking_at_then_the_biggest_routes(self):
+        score = self.office._scorer()
+        order = self.to_learn()
+        self.assertEqual(sorted(order), sorted(self.routes))
+        self.assertEqual(order, sorted(order, key=lambda r: (-score(r), r)))
+        self.assertEqual({origin for origin, _ in self.to_learn(looking=["LAS"])[:2]}, {"LAS"})
+        self.office.record_lookup("LAS")
+        (first,) = self.ask(1)
+        self.assertEqual((first["tier"], first["origin"], first["date"]), ("learn", "LAS", self.NEXT))
+
+    def test_a_route_with_no_nonstop_gets_another_look_later_and_later_each_time(self):
+        self.report("DEN", "MCO", nonstop=0)
+        self.assertNotIn(("DEN", "MCO"), self.to_learn())
+        self.later(3 * 1440 - 60)
+        self.assertNotIn(("DEN", "MCO"), self.to_learn())
+        self.later(61)
+        self.assertEqual(self.to_learn()[-1], ("DEN", "MCO"))          # after every route never looked at
+        self.report("DEN", "MCO", nonstop=0)
+        self.later(5 * 1440)
+        self.assertNotIn(("DEN", "MCO"), self.to_learn())              # second time: six days
+        self.later(1440 + 1)
+        self.assertIn(("DEN", "MCO"), self.to_learn())
+        self.report("DEN", "MCO", nonstop=1)                           # now it flies nonstop
+        self.assertNotIn(("DEN", "MCO"), self.to_learn())
+        self.assertEqual(self.covered(), [("DEN", "MCO")])
+        self.assertEqual(self.row("DEN", "MCO")["misses"], 0)
+
+    def test_a_route_stops_counting_three_weeks_after_its_last_nonstop(self):
+        self.report("DEN", "LAS", nonstop=1)
+        self.later(DIRECT_DAYS * 1440 - 1)
+        self.assertEqual(self.covered(), [("DEN", "LAS")])
+        self.later(2)
+        self.assertEqual(self.covered(), [])
+        self.assertIn(("DEN", "LAS"), self.to_learn())
+
+    def test_a_look_that_failed_waits_an_hour_so_others_get_their_turn(self):
+        (first,) = self.ask(1)
+        self.assertEqual(first["tier"], "learn")
+        self.report(first["origin"], first["destination"], status="nodata")
+        self.assertIsNone(self.row(first["origin"], first["destination"]))     # nothing learned from it
+        (second,) = self.ask(1)
+        self.assertNotEqual((second["origin"], second["destination"]), (first["origin"], first["destination"]))
+        self.report(second["origin"], second["destination"], nonstop=0)
+        self.later(61)
+        (third,) = self.ask(1)
+        self.assertEqual((third["origin"], third["destination"]), (first["origin"], first["destination"]))
+
+    def test_turned_off_every_route_is_covered_again(self):
+        self.office.update_settings({"direct_only": False})
+        self.assertEqual(self.covered(), self.routes)
+        self.assertEqual(self.to_learn(), [])
+        self.assertNotIn("learn", {r["tier"] for r in self.ask(60)})
+        self.assertFalse(self.office.scanner_view()["direct"]["on"])
+
+    def test_the_back_office_shows_where_it_stands(self):
+        self.report("DEN", "LAS", nonstop=1)
+        self.report("DEN", "MCO", nonstop=0)
+        view = self.office.scanner_view()
+        total = len(self.routes)
+        self.assertEqual(view["direct"], {"on": True, "days": 21, "every": 4, "routes": total,
+                                          "known": 1, "unknown": total - 2, "none": 1, "due": total - 2})
+        cities = {c["origin"]: c for c in view["cities"]}
+        self.assertEqual((cities["DEN"]["routes"], cities["DEN"]["searches"]), (1, 2))
+        self.assertEqual((cities["LAX"]["routes"], cities["LAX"]["searches"]), (0, 0))   # still listed
+        self.assertEqual(view["popular"], ["DEN-LAS"])
+        self.assertEqual(view["tiers"]["popular"]["searches"], 2)
+        self.assertEqual(view["tiers"]["all"]["searches"], 0)
+
+    def test_flights_already_on_file_start_it_off(self):
+        seen = "2026-12-13T17:00:00+00:00"
+        self.office.cache.store_flights([
+            {**flight("LAX", "DEN", self.NEXT), "scanned_at": seen},
+            {**flight("DEN", "MCO", self.NEXT, "F9 7"), "stops": 1, "stops_text": "1 Stop LAS", "scanned_at": seen},
+        ])
+        self.assertEqual(self.office.direct_pairs(), set())
+        again = BackOffice(db_path=self.db)                  # the program starts again
+        again.now = self.office.now
+        self.assertEqual(again.direct_pairs(), {("LAX", "DEN"), ("DEN", "LAS"), ("LAS", "MCO")})
+        self.report("DEN", "LAX", nonstop=1)
+        once_more = BackOffice(db_path=self.db)              # and only the first time
+        once_more.now = self.office.now
+        self.assertEqual(len(once_more.direct_pairs()), 4)
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self):
         config.update(admin_hash=None)
@@ -468,7 +755,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(c.post("/api/worker/next", json={"worker_id": "t"}).status_code, 401)
         off = c.post("/api/worker/next", json={"worker_id": "t", "capacity": 4}, headers=self.worker).json()
         self.assertFalse(off["enabled"])
-        c.post("/api/admin/settings", json={"scanner_enabled": True}, headers=self.admin)
+        c.post("/api/admin/settings", json={"scanner_enabled": True, "searches_per_hour": 0}, headers=self.admin)
         waiting = c.post("/api/worker/next", json={"worker_id": "t", "capacity": 4}, headers=self.worker).json()
         self.assertTrue(waiting["need_markets"])
         self.assertEqual(waiting["routes"], [])
@@ -489,6 +776,17 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(view["hour"]["ok"], 4)
         self.assertEqual(view["worker"]["id"], "t")
 
+    def test_4b_what_the_scanner_saw_of_nonstop_flying_is_kept(self):
+        c, day = self.client, self.server.office.day(1)
+        before = c.get("/api/admin/state").json()["scanner"]["direct"]
+        self.assertTrue(before["on"])
+        result = {"origin": "MCO", "destination": "SEA", "date": day, "status": "ok", "flights": [],
+                  "listed": 4, "nonstop": 0, "legs": [["MCO", "DEN"], ["DEN", "SEA"]]}
+        c.post("/api/worker/report", json={"worker_id": "t", "results": [result], "seconds": 9}, headers=self.worker)
+        after = c.get("/api/admin/state").json()["scanner"]["direct"]
+        self.assertEqual((after["known"] - before["known"], after["none"] - before["none"]), (1, 1))
+        self.assertIn(("MCO", "DEN"), self.server.office.direct_pairs())
+
     def test_5_older_scanner_api_still_works(self):
         c = self.client
         tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -500,6 +798,20 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(c.get("/api/worker/assignments?worker_id=pi-1", headers=self.worker).status_code, 200)
         self.assertEqual(c.get("/api/worker/status", headers=self.worker).status_code, 200)
         self.assertEqual(c.get("/api/worker/status").status_code, 401)
+
+    def test_5b_the_app_only_lists_flights_up_to_the_fare_cap(self):
+        c, day = self.client, self.server.office.day(1)
+        flights = [flight("SJU", "MCO", day, "F9 71"),
+                   {**flight("SJU", "MCO", day, "F9 72"), "gowild_fare": 30.81, "stops": 1}]
+        self.server.office.record_results("t", [{"origin": "SJU", "destination": "MCO", "date": day,
+                                                 "status": "ok", "flights": flights}], seconds=5)
+        listed = c.get(f"/api/scan-all?origin=SJU&date={day}&auto=1").json()
+        self.assertEqual([f["flight_number"] for f in listed["flights"]], ["F9 71"])
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(c.get(f"/api/flights?origin=SJU&date={day}&auto=1").json()["count"], 1)
+        c.post("/api/admin/settings", json={"max_fare": 0}, headers=self.admin)
+        self.assertEqual(c.get(f"/api/scan-all?origin=SJU&date={day}&auto=1").json()["count"], 2)
+        c.post("/api/admin/settings", json={"max_fare": 16}, headers=self.admin)
 
     def test_6_pages_and_sign_out(self):
         c = self.client
@@ -837,7 +1149,7 @@ class PublicCopyTests(PublicCopyCase):
 
     def test_a_city_looked_up_on_the_public_copy_moves_up_the_line_at_home(self):
         self.home.set_markets(MARKETS)
-        self.home.update_settings({"scanner_enabled": True, "popular_routes": 0})
+        self.home.update_settings({"scanner_enabled": True, "popular_routes": 0, "direct_only": False})
         self.public.record_lookup("LAS", "device-aaaaaaaa")
         self.assertEqual(self.carrier.round_trip()["cities"], 1)
         self.assertEqual(set(self.home.looking_at()), {"LAS"})
@@ -898,6 +1210,67 @@ class PublicCopyTests(PublicCopyCase):
         again = BackOffice(db_path=os.path.join(_TMP, f"clock-{self.name}.db"), mirror=True)
         again.now = public.now
         self.assertEqual(again.day(), "2026-12-13")                      # remembered across a restart
+
+
+class FareCapTests(PublicCopyCase):
+    """The app only shows flights up to a fare: $16 to start, which is the nonstops."""
+
+    def scan_mixed(self):
+        """DEN to LAS has a nonstop at $15.41 and two with a layover at $30.81 and $25.21."""
+        flights = [flight("DEN", "LAS", self.DAY, "F9 1"),
+                   {**flight("DEN", "LAS", self.DAY, "F9 2"), "gowild_fare": 30.81, "stops": 1, "stops_text": "1 Stop PHX"},
+                   {**flight("DEN", "LAS", self.DAY, "F9 3"), "gowild_fare": 25.21, "stops": 1, "stops_text": "1 Stop SLC"}]
+        return self.home.record_results("pc", [{"origin": "DEN", "destination": "LAS", "date": self.DAY,
+                                                 "status": "ok", "flights": flights}], seconds=5)
+
+    def numbers(self, office, cap="setting"):
+        cap = office.fare_cap() if cap == "setting" else cap
+        return sorted(f["flight_number"] for f in office.cache.get_flights("DEN", self.DAY, 600, max_fare=cap))
+
+    def test_sixteen_dollars_to_start_and_zero_means_no_cap(self):
+        self.assertEqual(self.home.settings()["max_fare"], 16)
+        self.assertEqual(self.home.fare_cap(), 16.0)
+        self.home.update_settings({"max_fare": 0})
+        self.assertIsNone(self.home.fare_cap())
+
+    def test_dearer_flights_are_kept_but_not_shown_or_counted(self):
+        reply = self.scan_mixed()
+        self.assertEqual((reply["ok"], reply["stored"]), (1, 1))          # one flight the app shows
+        self.assertEqual(self.numbers(self.home), ["F9 1"])
+        self.assertEqual(self.numbers(self.home, cap=None), ["F9 1", "F9 2", "F9 3"])   # all still on file
+        self.assertEqual(self.home.scanner_view()["flights_shown"]["today"], 1)
+        self.home.update_settings({"max_fare": 26})
+        self.assertEqual(self.numbers(self.home), ["F9 1", "F9 3"])
+        self.assertEqual(self.home.scanner_view()["flights_shown"]["today"], 2)
+
+    def test_a_route_with_only_layover_flights_is_not_a_hit(self):
+        dear = {**flight("DEN", "LAX", self.DAY, "F9 9"), "gowild_fare": 30.81, "stops": 1}
+        self.home.record_results("pc", [{"origin": "DEN", "destination": "LAX", "date": self.DAY,
+                                         "status": "ok", "flights": [dear]}], seconds=5)
+        self.scan_mixed()
+        hits = {(r["origin"], r["destination"]): r["hits"] for r in self.home._conn().execute(
+            "SELECT origin, destination, hits FROM route_stats")}
+        self.assertEqual(hits, {("DEN", "LAX"): 0, ("DEN", "LAS"): 1})
+
+    def test_the_public_copy_only_gets_what_is_shown(self):
+        self.scan_mixed()
+        result = self.carrier.round_trip()
+        self.assertEqual((result["routes"], result["flights"]), (1, 1))
+        self.assertEqual(self.numbers(self.public, cap=None), ["F9 1"])   # the others never left home
+        self.assertEqual(self.public.settings()["max_fare"], 16)
+
+    def test_a_new_cap_makes_the_public_copy_start_over(self):
+        self.scan_mixed()
+        self.carrier.round_trip()
+        self.assertEqual(self.carrier.round_trip()["routes"], 0)          # nothing new: nothing travels
+        self.home.update_settings({"max_fare": 0})
+        result = self.carrier.round_trip()
+        self.assertTrue(result["from_scratch"])
+        self.assertEqual(self.numbers(self.public, cap=None), ["F9 1", "F9 2", "F9 3"])
+        self.home.update_settings({"max_fare": 16})
+        self.assertTrue(self.carrier.round_trip()["from_scratch"])
+        self.assertEqual(self.numbers(self.public, cap=None), ["F9 1"])
+        self.assertEqual(self.carrier.round_trip()["routes"], 0)
 
 
 class PublicCopyHttpTests(unittest.TestCase):
@@ -981,7 +1354,8 @@ class PublicCopyHttpTests(unittest.TestCase):
         self.assertEqual(c.post("/api/worker/export", json={}).status_code, 401)
         export = c.post("/api/worker/export", json={"after": 0}, headers=worker).json()
         self.assertTrue(export["reset"] and export["dataset"])
-        self.assertEqual(set(export["settings"]), {"max_age_minutes", "donate_url", "donate_amount", "donate_prompt"})
+        self.assertEqual(set(export["settings"]),
+                         {"max_age_minutes", "max_fare", "donate_url", "donate_amount", "donate_prompt"})
         self.assertIn("utc_offset", export["clock"])
         self.assertEqual(c.post("/api/worker/usage", json={"source": "copy-1", "usage": {}}, headers=worker).json()["status"], "ok")
         self.assertEqual(c.post("/api/worker/usage", json={"source": "", "usage": {}}, headers=worker).status_code, 400)
@@ -1140,6 +1514,25 @@ class ScanRouteTests(unittest.TestCase):
         self.assertEqual(self.scan(FakePage(lands_on="https://www.flyfrontier.com/oops")), ("error", [], 0))
         self.assertEqual(self.scan(FakePage(explode=True)), ("error", [], 0))
 
+    def test_it_can_say_what_the_page_showed_of_nonstop_flying(self):
+        trips = [(0, "Nonstop", 15.41), (0, "Nonstop", -1), (1, "1 Stop PHX", 25.21), (1, "1 Stop SLC", -1),
+                 (2, "2 Stops", -1)]
+        data = {"journeys": [{"departureStation": "DEN", "arrivalStation": "LAS", "departureDate": "2026-12-14T00:00:00",
+                              "flights": [{"isGoWildFareEnabled": fare > 0, "goWildFare": fare, "stopCount": stops,
+                                           "stopsText": text, "legs": [{"flightNumber": 2000 + i}]}
+                                          for i, (stops, text, fare) in enumerate(trips)]}]}
+        seen = {}
+        page = FakePage(data=json.dumps(data).replace('"', "&quot;"))
+        status, flights, listed = asyncio.run(
+            actions_scanner.scan_route_detailed(page, "DEN", "LAS", "2026-12-14", seen))
+        self.assertEqual((status, len(flights), listed), ("ok", 2, 5))
+        self.assertEqual(seen, {"nonstop": 2, "legs": [["DEN", "LAS"], ["DEN", "PHX"], ["DEN", "SLC"],
+                                                       ["PHX", "LAS"], ["SLC", "LAS"]]})
+        nothing = {}
+        blocked = FakePage(lands_on="https://booking.flyfrontier.com/Flight/Redirect")
+        asyncio.run(actions_scanner.scan_route_detailed(blocked, "DEN", "LAS", "2026-12-14", nothing))
+        self.assertEqual(nothing, {})                      # a search that did not work says nothing
+
     def test_old_entry_point_still_returns_just_the_flights(self):
         page = FakePage(data=flight_data(15.41))
         flights = asyncio.run(actions_scanner.scan_route(page, "DEN", "LAS", "2026-12-14"))
@@ -1169,6 +1562,12 @@ class LocalScannerTests(unittest.TestCase):
         statuses = [r["status"] for r in results]
         self.assertEqual(statuses, ["blocked", "skipped", "skipped", "skipped", "skipped"])
         self.assertNotIn("flights", results[1])
+        self.assertNotIn("nonstop", results[0])
+
+    def test_each_result_says_what_was_seen_of_nonstop_flying(self):
+        (result,) = self.run_batch([FakePage(data=flight_data(15.41, -1))], self.routes(1))
+        self.assertEqual((result["status"], result["listed"], result["nonstop"]), ("ok", 2, 2))
+        self.assertEqual(result["legs"], [["DEN", "LAS"]])
 
 
 if __name__ == "__main__":

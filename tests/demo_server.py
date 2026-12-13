@@ -64,7 +64,7 @@ def seed(office):
     if office._meta_get("demo_seeded"):
         return
     for table in ("markets", "usage_daily", "city_interest", "device_days", "events_daily", "donations", "scan_attempts",
-                  "scan_batches", "flights", "scan_log"):
+                  "scan_batches", "flights", "scan_log", "direct_routes", "route_stats"):
         conn.execute(f"DELETE FROM {table}")   # a half-finished earlier run
     conn.commit()
     rng = random.Random(7)
@@ -98,13 +98,25 @@ def seed(office):
                                        (2, 16, "J. Ortiz", "Cash App"), (0, 10, "", "Venmo")):
         office.add_donation(amount, name, method, "", office.day(-back))
 
-    # What a scanner would have found so far today.
+    # Which routes fly nonstop, as far as a scanner would know by now: about one in five does,
+    # a third of the others have had a look that found none, and the rest are still unknown.
     now = office.now()
+    for route in office.routes("app")[0]:
+        roll = rng.random()
+        if roll < 0.2:
+            conn.execute("INSERT INTO direct_routes (origin, destination, seen_at, looked_at) VALUES (?, ?, ?, ?)",
+                         (*route, iso(now - timedelta(minutes=rng.uniform(1, 2000))), iso(now)))
+        elif roll < 0.45:
+            conn.execute("INSERT INTO direct_routes (origin, destination, looked_at, misses) VALUES (?, ?, ?, 1)",
+                         (*route, iso(now - timedelta(minutes=rng.uniform(1, 4000)))))
+    conn.commit()
+
+    # What a scanner would have found so far today, on the routes it keeps checking.
     days = [office.day(0), office.day(1)]
     popular = set(office.popular())
-    fares = [15.41, 15.41, 15.41, 30.81, 43.81]
+    fares = [15.41, 15.41, 15.41, 13.91, 30.81]      # the last one is a trip with a layover
     all_flights, checked = [], []
-    for origin, dest in office.routes("app")[0]:
+    for origin, dest in office.covered(office.settings()):
         for date in days:
             roll = rng.random()
             if (origin, dest) in popular:
@@ -120,12 +132,14 @@ def seed(office):
                     hour, minute, length = rng.randint(5, 21), rng.choice((0, 15, 30, 45)), rng.randint(70, 290)
                     land = hour * 60 + minute + length
                     clock = lambda m: f"{(m // 60 - 1) % 12 + 1}:{m % 60:02d} {'AM' if (m // 60) % 24 < 12 else 'PM'}"
+                    fare = rng.choice(fares)
                     flights.append({
                         "origin": origin, "destination": dest, "date": date,
                         "flight_number": f"F9 {rng.randint(100, 4999)}",
                         "departure_time": clock(hour * 60 + minute), "arrival_time": clock(land),
-                        "duration": f"{length // 60} hr {length % 60} min", "stops": 0, "stops_text": "Nonstop",
-                        "gowild_fare": rng.choice(fares), "scanned_at": at.isoformat(),
+                        "duration": f"{length // 60} hr {length % 60} min",
+                        "stops": int(fare > 16), "stops_text": "1 Stop DEN" if fare > 16 else "Nonstop",
+                        "gowild_fare": fare, "scanned_at": at.isoformat(),
                     })
             all_flights += flights
             checked.append((origin, dest, date, at, len(flights)))

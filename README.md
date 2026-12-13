@@ -116,7 +116,26 @@ and lets you choose a password. Forgot the password? Run `reset-password.bat`.
 
 - **Scanner** is off until you switch it on there. When Frontier's site refuses a
   search, the scanner stops and waits (10 minutes, then longer each time).
-- **Pace**: popular routes are checked every 5 minutes. When someone looks up a city in
+- **Speed limit**: the scanner starts slow, at most 8 searches an hour, one at a time and
+  evenly spaced. Frontier's site stops answering a scanner that asks too fast (at full
+  speed it gave up after about 14 searches). Raise the limit on the Scanner page once a
+  slower pace has held for a day; 0 means no limit. The same page shows the last 24 hours
+  hour by hour: searches, how many worked, and flights found.
+- **$16 flights only**: the app shows a flight only when its GoWild fare is $16 or less.
+  That is the nonstops: a GoWild seat on a nonstop costs about $15, and a trip with a
+  layover costs $25 to $45 because each leg adds its own taxes. Flights abroad cost more
+  too. The public copy is only sent the flights the app shows. Change the amount on the
+  Scanner page; 0 shows every GoWild flight.
+- **Nonstop routes only**: the scanner searches a route only when it has seen a nonstop
+  flight on it in the last 21 days. Frontier's route list names every city pair it sells,
+  most of them only with a change of planes, and does not say which fly nonstop, so the
+  scanner finds out as it goes: one search in four goes to a route it has not looked at
+  yet, the biggest routes first. It learns from every search, because a one-stop trip is
+  two nonstop flights. A route where no nonstop was found is looked at again after 3 days,
+  then 6, 12, 24 and every 30. The Scanner page shows how many routes are known to fly
+  nonstop, how many have not been looked at, and how many had none. Untick "Only search
+  routes that fly nonstop" there to search every route.
+- **Pace**: without a limit, popular routes are checked every 5 minutes. When someone looks up a city in
   the app, that city's other routes go to the front of the line and are checked again
   every 30 to 60 minutes for the next hour. Everything else is checked in the background,
   longest wait first. The app shows when each flight was last checked and links to

@@ -173,12 +173,14 @@ class FlightCache:
 
     # ── carrying the list to a public copy ───────────────────────────────────
 
-    def changes_since(self, after: int = 0, limit: int = 400) -> dict:
+    def changes_since(self, after: int = 0, limit: int = 400, max_fare: float | None = None) -> dict:
         """Routes checked since change number `after`, oldest first, each with the flights it
-        has now. `more` says there is another piece to fetch from `cursor`."""
+        has now (only those at or under `max_fare`, when one is given). `more` says there is
+        another piece to fetch from `cursor`."""
         conn = self._get_conn()
         after, limit = max(0, int(after)), max(1, min(int(limit), 2000))
         columns = ", ".join(FLIGHT_FIELDS)
+        fare, fare_args = ("", ()) if max_fare is None else (" AND gowild_fare <= ?", (float(max_fare),))
         conn.execute("BEGIN")   # one consistent look at both tables
         try:
             rows = conn.execute(
@@ -188,8 +190,8 @@ class FlightCache:
             routes = []
             for r in rows:
                 flights = conn.execute(
-                    f"SELECT {columns} FROM flights WHERE origin = ? AND destination = ? AND date = ?",
-                    (r["origin"], r["destination"], r["date"])).fetchall()
+                    f"SELECT {columns} FROM flights WHERE origin = ? AND destination = ? AND date = ?{fare}",
+                    (r["origin"], r["destination"], r["date"], *fare_args)).fetchall()
                 routes.append({
                     "origin": r["origin"], "destination": r["destination"], "date": r["date"],
                     "scanned_at": r["scanned_at"], "flights": [dict(f) for f in flights],
@@ -223,24 +225,27 @@ class FlightCache:
         return self._get_conn().execute("SELECT COUNT(*) FROM scan_log").fetchone()[0]
 
     def get_flights(
-        self, origin: str, date: str | None = None, max_age_minutes: int = CACHE_TTL_MINUTES
+        self, origin: str, date: str | None = None, max_age_minutes: int = CACHE_TTL_MINUTES,
+        max_fare: float | None = None,
     ) -> list[dict]:
-        """Get cached GoWild flights from an origin, optionally filtered by date."""
+        """Get cached GoWild flights from an origin, optionally filtered by date and by the
+        highest fare to show."""
         conn = self._get_conn()
         cutoff = (datetime.now(tz=timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat()
+        fare, fare_args = ("", ()) if max_fare is None else (" AND gowild_fare <= ?", (float(max_fare),))
 
         if date:
-            rows = conn.execute("""
+            rows = conn.execute(f"""
                 SELECT * FROM flights
-                WHERE origin = ? AND date = ? AND scanned_at > ?
+                WHERE origin = ? AND date = ? AND scanned_at > ?{fare}
                 ORDER BY departure_time
-            """, (origin, date, cutoff)).fetchall()
+            """, (origin, date, cutoff, *fare_args)).fetchall()
         else:
-            rows = conn.execute("""
+            rows = conn.execute(f"""
                 SELECT * FROM flights
-                WHERE origin = ? AND scanned_at > ?
+                WHERE origin = ? AND scanned_at > ?{fare}
                 ORDER BY date, departure_time
-            """, (origin, cutoff)).fetchall()
+            """, (origin, cutoff, *fare_args)).fetchall()
 
         return [dict(r) for r in rows]
 

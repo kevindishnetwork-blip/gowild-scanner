@@ -111,15 +111,18 @@ class Scanner:
             while queue and not blocked:
                 route = queue.popleft()
                 key = {k: route[k] for k in ("origin", "destination", "date")}
+                seen = {}   # what the page showed about nonstop flying, when the search works
                 try:
                     status, flights, listed = await asyncio.wait_for(
-                        frontier.scan_route_detailed(tab["page"], key["origin"], key["destination"], key["date"]),
+                        frontier.scan_route_detailed(tab["page"], key["origin"], key["destination"],
+                                                     key["date"], seen),
                         timeout=SEARCH_TIMEOUT,
                     )
                 except asyncio.TimeoutError:
                     status, flights, listed = "error", [], 0
                 tab["searches"] += 1
-                results.append({**key, "status": status, "flights": flights, "listed": listed})
+                results.append({**key, "status": status, "flights": flights, "listed": listed,
+                                **(seen if status == "ok" else {})})
                 if status == "blocked":
                     blocked = True  # every tab shares the connection: stop them all
 

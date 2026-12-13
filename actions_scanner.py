@@ -171,6 +171,37 @@ def _count_listed(data):
     )
 
 
+_ONE_STOP = re.compile(r"^1\s+stop\s+([A-Za-z]{3})$", re.IGNORECASE)
+
+
+def _nonstop_seen(data, origin="", dest=""):
+    """What the page shows about nonstop flying, on any fare: how many nonstop flights it
+    lists for the route itself, and each city pair it shows being flown nonstop. A trip
+    with one stop in PHX is two nonstop flights: the origin to PHX, and PHX on to the
+    destination."""
+    nonstop, legs = 0, set()
+    for journey in ((data.get("journeys") or []) if isinstance(data, dict) else []):
+        if not isinstance(journey, dict):
+            continue
+        start = str(journey.get("departureStation") or origin).strip().upper()
+        end = str(journey.get("arrivalStation") or dest).strip().upper()
+        for flight in (journey.get("flights") or []):
+            if not isinstance(flight, dict):
+                continue
+            stops = flight.get("stopCount")
+            text = str(flight.get("stopsText") or "").strip()
+            if stops == 0 or (stops is None and text.lower() == "nonstop"):
+                nonstop += 1
+                legs.add((start, end))
+            elif stops in (1, None):
+                via = _ONE_STOP.match(text)
+                if via:
+                    legs.add((start, via.group(1).upper()))
+                    legs.add((via.group(1).upper(), end))
+    return {"nonstop": nonstop,
+            "legs": sorted([a, b] for a, b in legs if len(a) == 3 and len(b) == 3 and a != b)}
+
+
 async def scan_route(page, origin, dest, date_str):
     """Search one route and return its GoWild flights (empty when there are none,
     or when the search did not work)."""
@@ -178,11 +209,14 @@ async def scan_route(page, origin, dest, date_str):
     return flights
 
 
-async def scan_route_detailed(page, origin, dest, date_str):
+async def scan_route_detailed(page, origin, dest, date_str, seen=None):
     """Search one route. Returns (status, gowild_flights, flights_listed).
 
     status is "ok", "blocked" (Frontier's bot check turned the search away),
-    "noform" (the search form was not on the page), "nodata" or "error"."""
+    "noform" (the search form was not on the page), "nodata" or "error".
+
+    Pass a dict as `seen` to also get what a search that worked showed about nonstop
+    flying (see _nonstop_seen): it is filled in with "nonstop" and "legs"."""
     try:
         if "www.flyfrontier.com" not in page.url:
             logger.info("Loading homepage...")
@@ -276,6 +310,8 @@ async def scan_route_detailed(page, origin, dest, date_str):
 
         flights = _extract_gowild_flights(parsed)
         logger.info("%s->%s: %d GoWild flights found", origin, dest, len(flights))
+        if seen is not None:
+            seen.update(_nonstop_seen(parsed, origin, dest))
 
         await page.goto(
             "https://www.flyfrontier.com/",

@@ -101,6 +101,11 @@ def _max_age() -> int:
     return office.settings()["max_age_minutes"]
 
 
+def _max_fare() -> float | None:
+    """The highest fare the app shows (None: show every GoWild flight)."""
+    return office.fare_cap()
+
+
 _APP_CITY_SET = frozenset(APP_CITIES)
 
 
@@ -188,7 +193,7 @@ def get_flights(
     origin = origin.upper()
     _check_date(date)
     max_age = _max_age()
-    flights = cache.get_flights(origin, date, max_age_minutes=max_age)
+    flights = cache.get_flights(origin, date, max_age_minutes=max_age, max_fare=_max_fare())
     is_stale = cache.is_stale(origin, date or _day(), max_age_minutes=max_age)
     _count_lookup(request, origin, auto)
 
@@ -215,7 +220,7 @@ def scan_all_cached(
     date = date or _day(1)
     _check_date(date)
     max_age = _max_age()
-    flights = cache.get_flights(origin, date, max_age_minutes=max_age)
+    flights = cache.get_flights(origin, date, max_age_minutes=max_age, max_fare=_max_fare())
     is_stale = cache.is_stale(origin, date, max_age_minutes=max_age)
     _count_lookup(request, origin, auto)
     try:   # a lookup puts the city at the front of the scanner's line; say so if one is at work
@@ -390,13 +395,14 @@ async def worker_status(x_worker_key: str = Header(None)):
 
     today, tomorrow = _day(), _day(1)
     ttl = _max_age()
+    fare = _max_fare()
 
     coverage = {}
     for origin in POPULAR_CITIES[:15]:
         fresh_today = not cache.is_stale(origin, today, max_age_minutes=ttl)
         fresh_tomorrow = not cache.is_stale(origin, tomorrow, max_age_minutes=ttl)
-        flights_today = len(cache.get_flights(origin, today, max_age_minutes=ttl))
-        flights_tomorrow = len(cache.get_flights(origin, tomorrow, max_age_minutes=ttl))
+        flights_today = len(cache.get_flights(origin, today, max_age_minutes=ttl, max_fare=fare))
+        flights_tomorrow = len(cache.get_flights(origin, tomorrow, max_age_minutes=ttl, max_fare=fare))
         coverage[origin] = {
             "today": {"fresh": fresh_today, "flights": flights_today},
             "tomorrow": {"fresh": fresh_tomorrow, "flights": flights_tomorrow},
