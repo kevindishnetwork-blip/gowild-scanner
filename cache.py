@@ -33,6 +33,17 @@ def _now() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+def _has_left(departure_utc: str | None) -> bool:
+    """Has this flight gone? One without a usable departure time counts as still to come."""
+    try:
+        leaves = datetime.fromisoformat(str(departure_utc or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if leaves.tzinfo is None:
+        leaves = leaves.replace(tzinfo=timezone.utc)
+    return leaves <= datetime.now(tz=timezone.utc)
+
+
 class FlightCache:
     def __init__(self, db_path: str | None = None):
         self._db_path = str(db_path or DB_PATH)
@@ -229,7 +240,7 @@ class FlightCache:
         max_fare: float | None = None,
     ) -> list[dict]:
         """Get cached GoWild flights from an origin, optionally filtered by date and by the
-        highest fare to show."""
+        highest fare to show. Flights that have already left are not among them."""
         conn = self._get_conn()
         cutoff = (datetime.now(tz=timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat()
         fare, fare_args = ("", ()) if max_fare is None else (" AND gowild_fare <= ?", (float(max_fare),))
@@ -247,7 +258,7 @@ class FlightCache:
                 ORDER BY date, departure_time
             """, (origin, cutoff, *fare_args)).fetchall()
 
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows if not _has_left(r["departure_utc"])]
 
     def get_all_origins(self) -> list[dict]:
         """Get list of all origins with their latest scan info."""

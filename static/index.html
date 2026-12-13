@@ -3,18 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <script>
-    if (!localStorage.getItem('gw_cache_v3')) {
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.getRegistrations().then(function(regs) {
-                regs.forEach(function(r) { r.unregister(); });
-            });
-            caches.keys().then(function(keys) {
-                keys.forEach(function(k) { caches.delete(k); });
-            });
-        }
-        localStorage.setItem('gw_cache_v3', '1');
-        setTimeout(function() { location.reload(true); }, 500);
-    }
+    // Early versions of the app kept an old copy of themselves in the browser. Clear that out
+    // once, and only where there is one: reloading a new visitor's page a moment after it
+    // opened threw them back to the start, and counted their first lookup twice.
+    (function () {
+        try {
+            if (localStorage.getItem('gw_cache_v3')) return;
+            localStorage.setItem('gw_cache_v3', '1');
+            if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+            navigator.serviceWorker.getRegistrations()
+                .then(function (regs) { return Promise.all(regs.map(function (r) { return r.unregister(); })); })
+                .then(function () { return caches.keys(); })
+                .then(function (keys) { return Promise.all(keys.map(function (k) { return caches.delete(k); })); })
+                .then(function () { location.reload(); });
+        } catch (e) {}
+    })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>GoWild Scanner</title>

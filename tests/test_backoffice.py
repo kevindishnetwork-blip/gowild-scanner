@@ -1653,6 +1653,28 @@ class StandbySetupTests(unittest.TestCase):
             standby.SETUP_PATH = old
 
 
+class VisitorTests(OfficeCase):
+    """What someone with the app open gets to see."""
+
+    def test_a_flight_that_has_left_is_not_shown(self):
+        now, day = datetime.now(tz=timezone.utc), "2026-12-13"
+        leaves = lambda minutes: (now + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        flights = [{**flight("DEN", "LAS", day, number), "departure_utc": at} for number, at in (
+            ("F9 1", leaves(-5)), ("F9 2", leaves(45)), ("F9 3", None), ("F9 4", "soon"))]
+        self.office.record_results("pc", [{"origin": "DEN", "destination": "LAS", "date": day, "status": "ok",
+                                           "flights": flights}], seconds=5)
+        shown = {f["flight_number"] for f in self.office.cache.get_flights("DEN", day, max_age_minutes=600)}
+        self.assertEqual(shown, {"F9 2", "F9 3", "F9 4"})             # gone, to come, and no usable time
+        self.assertEqual(self.office.cache.scan_summary("DEN", day)["routes"], 1)      # it still counts as checked
+
+    def test_nothing_reloads_the_page_under_a_new_visitor(self):
+        static = Path(config.APP_DIR) / "static"
+        self.assertNotIn(".navigate(", (static / "sw.js").read_text("utf-8"))
+        page = (static / "index.html").read_text("utf-8")
+        self.assertEqual(page.count("location.reload("), 1)           # only where an old copy was in charge
+        self.assertLess(page.index("serviceWorker.controller) return"), page.index("location.reload("))
+
+
 class StandbyDoorTests(unittest.TestCase):
     """The one private path a customer-site device may reach, and only with a backup's key."""
 

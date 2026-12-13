@@ -9,16 +9,10 @@ self.addEventListener('install', (e) => {
   );
 });
 
+// Pages come from the network first (see fetch below), so an open page never needs to be
+// reloaded from here. Doing that threw people back to the start in the middle of looking.
 self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    self.clients.claim().then(() =>
-      self.clients.matchAll({ type: 'window' }).then(clients => {
-        clients.forEach(client => {
-          if (client.navigate) client.navigate(client.url);
-        });
-      })
-    )
-  );
+  e.waitUntil(self.clients.claim());
 });
 
 self.addEventListener('fetch', (e) => {
