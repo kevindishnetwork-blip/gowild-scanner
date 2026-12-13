@@ -5,3 +5,4 @@
 # Made by:  sudo bash deploy/pi/install-standby.sh --name NAME --home URL --public URL
 # To shut a backup out, take its line out, then update home and the public site.
 backup-1 c4d6d042e9c3107df23671ab5fcc95ca87fa59a26717e40e9f25070c275de956
+backup-2 015dea38959c5328623e943b65e27da17b9f53e0f5961ed22e34b0806429c5a4
