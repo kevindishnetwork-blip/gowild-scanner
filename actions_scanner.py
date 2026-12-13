@@ -160,7 +160,29 @@ def _post_flights(flights, scanned_routes=None):
         return False
 
 
+def _count_listed(data):
+    """How many flights the page listed for the route, GoWild or not."""
+    if not isinstance(data, dict):
+        return 0
+    return sum(
+        len(journey.get("flights") or [])
+        for journey in (data.get("journeys") or [])
+        if isinstance(journey, dict)
+    )
+
+
 async def scan_route(page, origin, dest, date_str):
+    """Search one route and return its GoWild flights (empty when there are none,
+    or when the search did not work)."""
+    _status, flights, _listed = await scan_route_detailed(page, origin, dest, date_str)
+    return flights
+
+
+async def scan_route_detailed(page, origin, dest, date_str):
+    """Search one route. Returns (status, gowild_flights, flights_listed).
+
+    status is "ok", "blocked" (Frontier's bot check turned the search away),
+    "noform" (the search form was not on the page), "nodata" or "error"."""
     try:
         if "www.flyfrontier.com" not in page.url:
             logger.info("Loading homepage...")
@@ -202,7 +224,7 @@ async def scan_route(page, origin, dest, date_str):
 
         if nav_result != "REDIRECTING":
             logger.warning("%s->%s failed: %s", origin, dest, nav_result)
-            return []
+            return "noform", [], 0
 
         try:
             await page.wait_for_url("**/Flight/Select*", timeout=30000)
@@ -218,7 +240,7 @@ async def scan_route(page, origin, dest, date_str):
                     timeout=30000,
                 )
                 await page.wait_for_timeout(2000)
-                return []
+                return "blocked", [], 0
             else:
                 logger.warning("%s->%s ended at: %s", origin, dest, cur)
                 await page.goto(
@@ -226,7 +248,7 @@ async def scan_route(page, origin, dest, date_str):
                     wait_until="domcontentloaded",
                     timeout=30000,
                 )
-                return []
+                return "error", [], 0
 
         try:
             await page.wait_for_function("!!window.FlightData", timeout=20000)
@@ -241,7 +263,7 @@ async def scan_route(page, origin, dest, date_str):
                 wait_until="domcontentloaded",
                 timeout=30000,
             )
-            return []
+            return "nodata", [], 0
 
         parsed = _parse_flight_data(raw)
         if not parsed:
@@ -250,7 +272,7 @@ async def scan_route(page, origin, dest, date_str):
                 wait_until="domcontentloaded",
                 timeout=30000,
             )
-            return []
+            return "nodata", [], 0
 
         flights = _extract_gowild_flights(parsed)
         logger.info("%s->%s: %d GoWild flights found", origin, dest, len(flights))
@@ -262,7 +284,7 @@ async def scan_route(page, origin, dest, date_str):
         )
         await page.wait_for_timeout(1000)
 
-        return flights
+        return "ok", flights, _count_listed(parsed)
 
     except Exception as e:
         logger.error("%s->%s error: %s", origin, dest, e)
@@ -274,23 +296,14 @@ async def scan_route(page, origin, dest, date_str):
             )
         except Exception:
             pass
-        return []
+        return "error", [], 0
 
 
-async def run_scan():
-    from playwright.async_api import async_playwright
+# The browser setup below is shared with local_scanner.py, which runs the same
+# searches on a schedule from the PC that hosts the server.
 
-    origins = ORIGIN_GROUPS[SCAN_GROUP] if SCAN_GROUP < len(ORIGIN_GROUPS) else ORIGIN_GROUPS[0]
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    dates = [tomorrow]
-
-    logger.info("=== GitHub Actions Scanner (group %d) ===", SCAN_GROUP)
-    logger.info("Origins: %s", origins)
-    logger.info("Dates: %s", dates)
-
-    pw = await async_playwright().start()
-
-    browser = await pw.chromium.launch(
+async def launch_browser(pw):
+    return await pw.chromium.launch(
         headless=True,
         args=[
             "--no-sandbox",
@@ -305,23 +318,47 @@ async def run_scan():
         ],
     )
 
+
+async def new_scan_context(browser):
+    return await browser.new_context(
+        user_agent=(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        viewport={"width": 1280, "height": 720},
+    )
+
+
+async def new_scan_page(ctx):
+    page = await ctx.new_page()
+    await page.add_init_script(STEALTH_JS)
+    await page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot}", lambda r: r.abort())
+    await page.route("**/fullstory*", lambda r: r.abort())
+    await page.route("**/tiktok*", lambda r: r.abort())
+    await page.route("**/facebook*", lambda r: r.abort())
+    await page.route("**/clicktripz*", lambda r: r.abort())
+    await page.route("**/noibu*", lambda r: r.abort())
+    await page.route("**/wisepops*", lambda r: r.abort())
+    return page
+
+
+async def run_scan():
+    from playwright.async_api import async_playwright
+
+    origins = ORIGIN_GROUPS[SCAN_GROUP] if SCAN_GROUP < len(ORIGIN_GROUPS) else ORIGIN_GROUPS[0]
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    dates = [tomorrow]
+
+    logger.info("=== GitHub Actions Scanner (group %d) ===", SCAN_GROUP)
+    logger.info("Origins: %s", origins)
+    logger.info("Dates: %s", dates)
+
+    pw = await async_playwright().start()
+    browser = await launch_browser(pw)
+
     try:
-        ctx = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 720},
-        )
-        page = await ctx.new_page()
-        await page.add_init_script(STEALTH_JS)
-        await page.route("**/*.{png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot}", lambda r: r.abort())
-        await page.route("**/fullstory*", lambda r: r.abort())
-        await page.route("**/tiktok*", lambda r: r.abort())
-        await page.route("**/facebook*", lambda r: r.abort())
-        await page.route("**/clicktripz*", lambda r: r.abort())
-        await page.route("**/noibu*", lambda r: r.abort())
-        await page.route("**/wisepops*", lambda r: r.abort())
+        ctx = await new_scan_context(browser)
+        page = await new_scan_page(ctx)
 
         total_flights = 0
         total_routes = 0

@@ -9,3 +9,8 @@ build/
 .venv/
 venv/
 gowild_cache.db
+
+# Everything this install stores: database, generated keys, password hash, logs
+data/
+# Browser downloaded for the scanner on this PC
+.browsers/

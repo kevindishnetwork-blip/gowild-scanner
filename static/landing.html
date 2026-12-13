@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>GoWild Scanner — Find $16 Frontier Flights</title>
-<meta name="description" content="Automatically scan every Frontier Airlines route for GoWild pass fares. Real-time alerts, all hubs, $16 lifetime access.">
+<meta name="description" content="A free scanner for Frontier Airlines GoWild pass fares. See today's and tomorrow's GoWild seats from 50+ departure cities.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -363,6 +363,12 @@ body {
   text-decoration: none;
 }
 .price-btn:hover { background: var(--green-dark); }
+.price-support {
+  display: block; margin-top: 16px;
+  font-size: 14px; font-weight: 600;
+  color: var(--green-dark);
+}
+.price-support[hidden] { display: none; }
 
 /* ── FAQ ── */
 .faq {
@@ -440,7 +446,7 @@ body {
     <svg viewBox="0 0 32 32" fill="none"><path d="M6 20L16 6l10 14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 26h12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
     GoWild Scanner
   </a>
-  <a href="#pricing" class="nav-cta">Get Access</a>
+  <a href="/" class="nav-cta">Open the App</a>
 </nav>
 
 <!-- HERO -->
@@ -448,10 +454,10 @@ body {
   <div class="hero-badge"><span class="dot"></span> Scanning live right now</div>
   <h1>Find <span class="price">$16 GoWild</span> flights before they're gone</h1>
   <p>Our scanner fleet checks every Frontier Airlines route around the clock. Get alerted the moment a GoWild fare drops.</p>
-  <a href="#pricing" class="hero-cta">
-    Get Lifetime Access — $16
+  <a href="/" class="hero-cta">
+    Open the App — Free
   </a>
-  <div class="hero-sub">One-time payment. No subscription. No ads.</div>
+  <div class="hero-sub">Free to use. No account. No ads.</div>
 </section>
 
 <!-- PHONE MOCKUP -->
@@ -599,20 +605,21 @@ body {
 
 <!-- PRICING -->
 <section class="pricing" id="pricing">
-  <div class="section-label">Pricing</div>
-  <h2>One price. Lifetime access.</h2>
+  <div class="section-label">Price</div>
+  <h2>Free for everyone.</h2>
   <div class="price-card">
-    <div class="price-amount">$16</div>
-    <div class="price-period">One-time payment — forever</div>
+    <div class="price-amount">$0</div>
+    <div class="price-period">Free to use — kept running by donations</div>
     <ul>
       <li>Real-time GoWild fare scanning</li>
-      <li>All 40+ Frontier departure cities</li>
+      <li>50+ Frontier departure cities</li>
       <li>Today and tomorrow flights</li>
       <li>Direct booking links to Frontier</li>
       <li>No subscription, no ads, no tricks</li>
-      <li>All future updates included</li>
+      <li>Nothing to buy, no account to make</li>
     </ul>
-    <a href="#subscribe" class="price-btn">Get Lifetime Access — $16</a>
+    <a href="/" class="price-btn">Open the App</a>
+    <a href="#" class="price-support" id="support-link" target="_blank" rel="noopener" hidden>Like it? Support it with a $<span id="support-amount">16</span> donation</a>
   </div>
 </section>
 
@@ -629,15 +636,15 @@ body {
   </div>
   <div class="faq-item">
     <div class="faq-q">How often are flights updated?</div>
-    <div class="faq-a">Our scanner fleet checks every route approximately every 10 minutes. Each scan pulls live data from Frontier's booking system, so you're seeing real-time availability.</div>
+    <div class="faq-a">The most popular routes are checked every few minutes, and every other route in turn through the day. Each scan pulls live data from Frontier's booking system, and every flight in the app shows when it was last checked.</div>
   </div>
   <div class="faq-item">
-    <div class="faq-q">Why is it so cheap?</div>
-    <div class="faq-a">We built this for the GoWild community. $16 covers the cost of running our scanner infrastructure. No venture capital, no ads, no upsells. One price, done.</div>
+    <div class="faq-q">Is it really free?</div>
+    <div class="faq-a">Yes. We built this for the GoWild community. There is nothing to buy and no account to make. No venture capital, no ads, no upsells.</div>
   </div>
   <div class="faq-item">
-    <div class="faq-q">Can I get a refund?</div>
-    <div class="faq-a">Yes, within 7 days of purchase if you're not satisfied. No questions asked.</div>
+    <div class="faq-q">How do donations work?</div>
+    <div class="faq-a">Donating is optional and doesn't unlock anything: everyone gets the same app. If the scanner saves you money, a $16 donation (about one GoWild fare) helps cover the cost of running it. The app asks once in a while, and you can always say "maybe later".</div>
   </div>
 </section>
 
@@ -645,7 +652,7 @@ body {
 <div class="footer-cta">
   <h2>Stop refreshing Frontier's website</h2>
   <p>Let our scanners do the work. Find GoWild flights in seconds.</p>
-  <a href="#pricing" class="footer-cta-btn">Get Access — $16</a>
+  <a href="/" class="footer-cta-btn">Open the App — Free</a>
 </div>
 
 <footer class="footer">
@@ -653,6 +660,15 @@ body {
 </footer>
 
 <script>
+// The donation link is set in the back office. Until there is one, the link stays hidden.
+fetch('/api/config').then(r => r.ok ? r.json() : null).then(c => {
+  if (!c || !/^https:\/\//.test(c.donate_url || '')) return;
+  const link = document.getElementById('support-link');
+  link.href = c.donate_url;
+  document.getElementById('support-amount').textContent = Math.round(Number(c.donate_amount)) || 16;
+  link.hidden = false;
+}).catch(() => {});
+
 document.querySelectorAll('.faq-q').forEach(q => {
   q.addEventListener('click', () => {
     q.parentElement.classList.toggle('open');

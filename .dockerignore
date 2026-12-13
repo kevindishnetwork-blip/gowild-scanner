@@ -5,3 +5,10 @@ __pycache__/
 .git/
 .gitignore
 *.md
+
+# Local data (keys, password hash, database), tools and tests stay out of images
+data/
+.venv/
+.browsers/
+.claude/
+tests/

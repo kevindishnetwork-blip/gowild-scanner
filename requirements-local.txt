@@ -1,0 +1,6 @@
+-r requirements.txt
+# For the scanner on this PC, and for running the tests.
+# Pinned: an antivirus that only allows programs it already knows (PC Matic does this)
+# can refuse the helper program inside a brand-new Playwright release.
+playwright==1.65.3
+httpx>=0.27

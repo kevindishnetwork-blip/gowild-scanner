@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "gowild-demo",
+      "runtimeExecutable": "C:\\GoWildScanner\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["C:\\GoWildScanner\\tests\\demo_server.py"],
+      "port": 8010
+    }
+  ]
+}

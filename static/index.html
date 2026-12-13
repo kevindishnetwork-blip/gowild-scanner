@@ -95,7 +95,7 @@
         .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #22C55E; animation: pulse 2s infinite; }
         @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
         .flight-count { font-weight: 600; color: var(--text); }
-        .flights-container { flex: 1; padding: 0 16px 100px; display: flex; flex-direction: column; gap: 10px; }
+        .flights-container { flex: 1; padding: 0 16px 24px; display: flex; flex-direction: column; gap: 10px; }
         .flight-card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); border: 1px solid var(--border); overflow: hidden; transition: transform 0.15s, box-shadow 0.15s; }
         .flight-card:active { transform: scale(0.985); }
         .flight-card-inner { padding: 16px 18px; }
@@ -150,13 +150,6 @@
         .referral-welcome { background: linear-gradient(135deg, var(--primary-light), var(--accent-light)); border: 1px solid var(--border); margin: 12px 16px 0; padding: 14px 16px; border-radius: var(--radius-sm); }
         .referral-welcome-title { font-family: var(--font-display); font-weight: 700; font-size: 15px; color: var(--text); margin-bottom: 4px; }
         .referral-welcome-text { font-size: 13px; color: var(--text-secondary); line-height: 1.4; }
-        .cta-bottom { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 430px; background: var(--card); border-top: 1px solid var(--border); padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0)); z-index: 90; display: flex; align-items: center; gap: 12px; box-shadow: 0 -4px 12px rgba(0,0,0,0.08); }
-        .cta-text { flex: 1; }
-        .cta-label { font-family: var(--font-display); font-weight: 700; font-size: 14px; color: var(--text); }
-        .cta-sub { font-size: 12px; color: var(--text-secondary); }
-        .cta-btn { background: var(--accent); color: #fff; border: none; border-radius: var(--radius-sm); padding: 12px 20px; font-family: var(--font-display); font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: background 0.15s, transform 0.1s; text-decoration: none; display: inline-block; }
-        .cta-btn:hover { background: #E05A18; }
-        .cta-btn:active { transform: scale(0.96); }
         .loading-container { padding: 40px 20px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
         .spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
@@ -165,24 +158,20 @@
         .city-list::-webkit-scrollbar { width: 4px; }
         .city-list::-webkit-scrollbar-track { background: transparent; }
         .city-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
-        .paywall-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(4px); }
-        .paywall { background: var(--card); border-radius: 20px; max-width: 380px; width: 100%; padding: 32px 24px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
-        .paywall-icon { font-size: 48px; margin-bottom: 12px; }
-        .paywall-title { font-family: var(--font-display); font-weight: 700; font-size: 22px; color: var(--text); margin-bottom: 8px; }
-        .paywall-text { font-size: 14px; color: var(--text-secondary); line-height: 1.5; margin-bottom: 20px; }
-        .paywall-price { display: flex; align-items: baseline; justify-content: center; gap: 4px; margin-bottom: 20px; }
-        .paywall-amount { font-family: var(--font-display); font-weight: 800; font-size: 42px; color: var(--primary); }
-        .paywall-period { font-size: 16px; color: var(--text-secondary); font-weight: 500; }
-        .paywall-btn { display: block; width: 100%; padding: 16px; border: none; border-radius: var(--radius-sm); background: var(--primary); color: #fff; font-family: var(--font-display); font-size: 16px; font-weight: 700; cursor: pointer; transition: background 0.15s, transform 0.1s; text-decoration: none; }
-        .paywall-btn:hover { background: var(--primary-hover); }
-        .paywall-btn:active { transform: scale(0.97); }
-        .paywall-features { list-style: none; text-align: left; margin: 0 0 24px; padding: 0; }
-        .paywall-features li { padding: 8px 0; font-size: 14px; color: var(--text); display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--divider); }
-        .paywall-features li:last-child { border-bottom: none; }
-        .paywall-check { color: var(--primary); font-weight: 700; font-size: 16px; }
-        .paywall-dismiss { margin-top: 12px; font-size: 13px; color: var(--text-muted); cursor: pointer; border: none; background: none; font-family: var(--font-body); }
-        .paywall-dismiss:hover { color: var(--text-secondary); }
-        .trial-badge { background: var(--primary-light); color: var(--primary); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 20px; display: inline-flex; align-items: center; gap: 4px; }
+        .support-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(4px); }
+        .support { background: var(--card); border-radius: 20px; max-width: 380px; width: 100%; padding: 28px 24px 16px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
+        .support-icon { font-size: 44px; margin-bottom: 8px; }
+        .support-title { font-family: var(--font-display); font-weight: 700; font-size: 22px; color: var(--text); margin-bottom: 8px; }
+        .support-text { font-size: 15px; color: var(--text-secondary); line-height: 1.5; margin-bottom: 20px; }
+        .support-btn { display: block; width: 100%; padding: 16px; border: none; border-radius: var(--radius-sm); background: var(--primary); color: #fff; font-family: var(--font-display); font-size: 17px; font-weight: 700; cursor: pointer; transition: background 0.15s, transform 0.1s; text-decoration: none; }
+        .support-btn:hover { background: var(--primary-hover); }
+        .support-btn:active { transform: scale(0.97); }
+        .support-link { display: block; width: 100%; margin-top: 4px; padding: 12px; font-size: 14px; color: var(--text-secondary); cursor: pointer; border: none; background: none; font-family: var(--font-body); }
+        .support-link:hover { color: var(--text); }
+        .support-note { text-align: center; padding: 4px 24px calc(36px + env(safe-area-inset-bottom, 0)); font-size: 13px; color: var(--text-secondary); }
+        .support-note button { background: none; border: none; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; padding: 0; }
+        .flight-checked { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+        .status-age { font-size: 12px; color: var(--text-secondary); }
     </style>
 </head>
 <body>
@@ -232,52 +221,85 @@
     const urlParams = new URLSearchParams(window.location.search);
     const referrer = urlParams.get('ref');
 
-    const FREE_SCANS = 10;
-    const SUBSCRIBE_URL = '#subscribe';
+    // The app is free. It only ever asks for a donation, and only once the owner has
+    // saved a donation link in the back office.
+    const SUPPORT = { url: '', amount: 16, prompt: false };
 
-    function getScanCount() {
-        try { return parseInt(localStorage.getItem('gw_scans') || '0', 10); } catch(e) { return 0; }
+    function store(key, value) {
+        try {
+            if (value === undefined) return localStorage.getItem(key);
+            localStorage.setItem(key, value);
+        } catch (e) {}
+        return null;
     }
-    function incrementScan() {
-        try { const c = getScanCount() + 1; localStorage.setItem('gw_scans', c.toString()); return c; } catch(e) { return 1; }
+    function esc(v) {
+        return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
-    function isPaid() {
-        try { return localStorage.getItem('gw_paid') === '1'; } catch(e) { return false; }
+    // A random number for this browser, so the owner can count people without knowing who they are.
+    function deviceId() {
+        let id = store('gw_device');
+        if (!id) {
+            id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 14);
+            store('gw_device', id);
+            id = store('gw_device');
+        }
+        return id || '';
     }
-    function scansRemaining() { return Math.max(0, FREE_SCANS - getScanCount()); }
+    function countLookup() {
+        const count = (parseInt(store('gw_lookups') || '0', 10) || 0) + 1;
+        store('gw_lookups', String(count));
+        return count;
+    }
+    // Ask after the 4th lookup, then the 10th, 20th, 30th and so on.
+    function isSupportMoment(count) { return count === 4 || (count >= 10 && count % 10 === 0); }
+    function sendEvent(kind) {
+        try {
+            fetch(`${API_BASE}/api/event`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }), keepalive: true }).catch(() => {});
+        } catch (e) {}
+    }
 
-    function showPaywall() {
-        let pw = document.getElementById('paywall-container');
-        if (pw) return;
-        pw = document.createElement('div');
-        pw.id = 'paywall-container';
-        pw.innerHTML = `
-            <div class="paywall-overlay" onclick="if(event.target===this)dismissPaywall()">
-                <div class="paywall">
-                    <div class="paywall-icon">&#9992;&#65039;</div>
-                    <div class="paywall-title">You&rsquo;ve used your free scans!</div>
-                    <div class="paywall-text">Get lifetime access to unlimited GoWild flight scanning across all cities, every day.</div>
-                    <div class="paywall-price">
-                        <span class="paywall-amount">$16</span>
-                        <span class="paywall-period">one-time</span>
-                    </div>
-                    <ul class="paywall-features">
-                        <li><span class="paywall-check">&#10003;</span> Unlimited flight scans forever</li>
-                        <li><span class="paywall-check">&#10003;</span> All 50+ departure cities</li>
-                        <li><span class="paywall-check">&#10003;</span> Real-time GoWild fare alerts</li>
-                        <li><span class="paywall-check">&#10003;</span> Today &amp; tomorrow flights</li>
-                        <li><span class="paywall-check">&#10003;</span> Pay once, use for life</li>
-                    </ul>
-                    <a class="paywall-btn" href="${SUBSCRIBE_URL}">Get Lifetime Access &mdash; $16</a>
-                    <button class="paywall-dismiss" onclick="dismissPaywall()">Maybe later</button>
+    const configReady = fetch(`${API_BASE}/api/config`).then(r => r.ok ? r.json() : null).then(c => {
+        if (!c) return;
+        SUPPORT.url = /^https:\/\//.test(c.donate_url || '') ? c.donate_url : '';
+        SUPPORT.amount = Math.round(Number(c.donate_amount)) || 16;
+        SUPPORT.prompt = !!c.donate_prompt && !!SUPPORT.url;
+    }).catch(() => {});
+
+    function showSupport(askedFor, preview) {
+        if (!SUPPORT.url || document.getElementById('support-container')) return;
+        const box = document.createElement('div');
+        box.id = 'support-container';
+        box.innerHTML = `
+            <div class="support-overlay" role="dialog" aria-modal="true" aria-labelledby="support-title">
+                <div class="support">
+                    <div class="support-icon">&#128154;</div>
+                    <div class="support-title" id="support-title">Enjoying GoWild Scanner?</div>
+                    <div class="support-text">It&rsquo;s free for everyone. If it has helped you find a flight, a $${SUPPORT.amount} donation helps keep it running.</div>
+                    <a class="support-btn" id="support-donate" target="_blank" rel="noopener">Donate $${SUPPORT.amount}</a>
+                    <button class="support-link" id="support-later">Maybe later</button>
+                    <button class="support-link" id="support-done">I&rsquo;ve already donated</button>
                 </div>
             </div>`;
-        document.body.appendChild(pw);
-    }
-
-    function dismissPaywall() {
-        const pw = document.getElementById('paywall-container');
-        if (pw) pw.remove();
+        document.body.appendChild(box);
+        const onKey = (e) => { if (e.key === 'Escape') close('prompt_later'); };
+        function close(kind) {
+            if (kind && !preview) sendEvent(kind);
+            document.removeEventListener('keydown', onKey);
+            box.remove();
+        }
+        document.addEventListener('keydown', onKey);
+        const donate = box.querySelector('#support-donate');
+        donate.href = SUPPORT.url;
+        donate.addEventListener('click', () => close('donate_click'));
+        box.querySelector('#support-later').addEventListener('click', () => close('prompt_later'));
+        box.querySelector('#support-done').addEventListener('click', () => {
+            if (!preview) store('gw_donated', '1');
+            close('already_donated');
+            render();
+        });
+        box.querySelector('.support-overlay').addEventListener('click', (e) => { if (e.target === e.currentTarget) close('prompt_later'); });
+        if (!preview) sendEvent('prompt_shown');
+        donate.focus();
     }
 
     function getCityInfo(code) {
@@ -313,48 +335,82 @@
         modalOpen: false,
         loading: false,
         scanning: false,
-        lastChecked: null,
-        dataFresh: false,
+        checked: null,
         apiError: null,
     };
 
-    async function loadFlights() {
-        if (!isPaid()) incrementScan();
-        state.flights = [];
-        state.loading = true;
-        state.scanning = false;
-        state.apiError = null;
-        render();
+    function minutesOfDay(t) {
+        const m = /(\d+):(\d+)\s*(AM|PM)/i.exec(t || '');
+        if (!m) return 9999;
+        return (parseInt(m[1], 10) % 12 + (/pm/i.test(m[3]) ? 12 : 0)) * 60 + parseInt(m[2], 10);
+    }
+
+    let loadSeq = 0;
+    // auto = the app refreshing itself in the background. That is not counted as a lookup.
+    async function loadFlights(auto) {
+        auto = auto === true;
+        const seq = ++loadSeq;
+        const count = auto ? 0 : countLookup();
+        if (!auto) {
+            state.flights = [];
+            state.loading = true;
+            state.apiError = null;
+            render();
+        }
 
         const dateStr = getDateStr(state.activeTab);
+        const headers = {};
+        const device = deviceId();
+        if (device) headers['X-GW-Device'] = device;
 
         try {
-            const resp = await fetch(`${API_BASE}/api/scan-all?origin=${state.origin.code}&date=${dateStr}`);
+            const resp = await fetch(`${API_BASE}/api/scan-all?origin=${state.origin.code}&date=${dateStr}${auto ? '&auto=1' : ''}`, { headers });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
+            if (seq !== loadSeq) return;
             state.flights = (data.flights || []).sort((a, b) =>
-                (a.departure_time || '').localeCompare(b.departure_time || ''));
+                minutesOfDay(a.departure_time) - minutesOfDay(b.departure_time));
+            state.checked = data.checked || null;
             state.loading = false;
-            state.lastChecked = new Date();
-            state.dataFresh = data.fresh;
+            state.apiError = null;
             render();
+            if (!auto && isSupportMoment(count) && !store('gw_donated')) {
+                configReady.then(() => { if (SUPPORT.prompt) setTimeout(() => showSupport(false), 900); });
+            }
         } catch (e) {
+            if (seq !== loadSeq || auto) return;
             state.loading = false;
             state.apiError = 'Could not reach server. Try again in a moment.';
             render();
         }
     }
 
-    function timeAgo(date) {
-        if (!date) return 'never';
-        const mins = Math.floor((new Date() - date) / 60000);
+    function parseStamp(iso) {
+        return new Date(String(iso || '').replace(/(\.\d{3})\d+/, '$1'));
+    }
+    function ageText(iso) {
+        const then = parseStamp(iso);
+        if (isNaN(then)) return '';
+        const mins = Math.max(0, Math.floor((Date.now() - then) / 60000));
         if (mins < 1) return 'just now';
-        if (mins === 1) return '1 min ago';
-        return `${mins} min ago`;
+        if (mins < 60) return `${mins} min ago`;
+        const hrs = Math.floor(mins / 60);
+        if (hrs >= 24) return 'over a day ago';
+        return `${hrs} h ${mins % 60 ? (mins % 60) + ' min ' : ''}ago`;
     }
 
     function render() {
         const app = document.getElementById('app');
+        const checked = state.checked || {};
+        const newest = checked.newest || '';
+        const fresh = newest && (Date.now() - parseStamp(newest)) < 45 * 60000;
+        const emptyTitle = state.apiError ? 'Can&rsquo;t load flights' : checked.routes ? 'No GoWild seats right now' : 'Not checked yet';
+        const emptyText = state.apiError ? esc(state.apiError)
+            : checked.routes ? `Last checked ${ageText(newest)}. Seats come and go, so look again later or try another city.`
+            : `Flights from ${state.origin.code} haven&rsquo;t been checked for this day yet. Look again later or try another city.`;
+        const supportNote = !SUPPORT.url || state.loading ? ''
+            : store('gw_donated') ? '<div class="support-note">Thanks for supporting GoWild Scanner &#128154;</div>'
+            : `<div class="support-note">GoWild Scanner is free. <button onclick="showSupport(true)">Support it with a $${SUPPORT.amount} donation</button></div>`;
         app.innerHTML = `
             <div class="header">
                 <div class="header-top">
@@ -379,40 +435,35 @@
                     <button class="date-tab ${state.activeTab === 'tomorrow' ? 'active' : ''}" onclick="setTab('tomorrow')"><span class="date-tab-day">Tomorrow</span>${formatDate(tomorrow)}</button>
                 </div>
             </div>
-            ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${referrer} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just ~$16 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
+            ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${esc(referrer.slice(0, 40))} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just ~$16 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
             <div class="gowild-banner"><span>&#9889;</span><span>Showing only <strong>GoWild $16 fares</strong> &mdash; book on Frontier with your pass</span></div>
             <div class="status-bar">
                 <div class="status-left">
-                    <div class="status-dot" style="${state.dataFresh ? '' : 'background:#F59E0B;'}${state.flights.length === 0 && !state.loading ? 'background:#94A5A1;animation:none' : ''}"></div>
+                    <div class="status-dot" style="${state.flights.length === 0 && !state.loading ? 'background:#94A5A1;animation:none' : (fresh ? '' : 'background:#F59E0B;')}"></div>
                     <span><span class="flight-count">${state.flights.length} deal${state.flights.length !== 1 ? 's' : ''}</span> found</span>
                 </div>
-                <span style="font-size:12px;color:var(--text-muted)">${state.lastChecked ? timeAgo(state.lastChecked) : ''}</span>
+                ${newest && !state.loading ? `<span class="status-age" data-at="${esc(newest)}" data-prefix="Checked ">Checked ${ageText(newest)}</span>` : ''}
             </div>
-            ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Loading flights from ${state.origin.code}...</div></div>` : state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">No GoWild flights yet</div><div class="empty-text">${state.apiError || 'Scanners are checking this route. Pull down to refresh or try another city.'}</div></div>` : ''}
-            ${!isPaid() && getScanCount() >= FREE_SCANS ? `<div class="cta-bottom">
-                <div class="cta-text">
-                    <div class="cta-label">Unlimited flight scans</div>
-                    <div class="cta-sub">All cities, every day &mdash; $16 one-time</div>
-                </div>
-                <a class="cta-btn" href="${SUBSCRIBE_URL}" onclick="event.preventDefault();showPaywall()">Get It &mdash; $16</a>
-            </div>` : ''}
+            ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Loading flights from ${state.origin.code}...</div></div>` : state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">${emptyTitle}</div><div class="empty-text">${emptyText}</div></div>` : ''}
             ${state.flights.length > 0 ? `<div class="flights-container">${state.flights.map(f => {
                 const destInfo = getCityInfo(f.destination);
                 const dep = parseTime(f.departure_time);
                 const arr = parseTime(f.arrival_time);
                 return `<div class="flight-card"><div class="flight-card-inner">
-                    <div class="flight-top"><div class="flight-destination">${destInfo.city}, ${destInfo.state}</div><div class="flight-price-badge">$${Number(f.gowild_fare).toFixed(2)}</div></div>
+                    <div class="flight-top"><div class="flight-destination">${esc(destInfo.city)}${destInfo.state ? ', ' + esc(destInfo.state) : ''}</div><div class="flight-price-badge">$${Number(f.gowild_fare).toFixed(2)}</div></div>
                     <div class="flight-route">
-                        <div class="flight-time-block"><div class="flight-time">${dep.time}<span style="font-size:12px;font-weight:500;margin-left:1px">${dep.period}</span></div><div class="flight-code">${f.origin}</div></div>
-                        <div class="flight-line"><div class="flight-line-track"></div><div class="flight-line-plane">&#9992;&#65039;</div><div class="flight-duration">${f.duration || ''}</div></div>
-                        <div class="flight-time-block"><div class="flight-time">${arr.time}<span style="font-size:12px;font-weight:500;margin-left:1px">${arr.period}</span></div><div class="flight-code">${f.destination}</div></div>
+                        <div class="flight-time-block"><div class="flight-time">${esc(dep.time)}<span style="font-size:12px;font-weight:500;margin-left:1px">${esc(dep.period)}</span></div><div class="flight-code">${esc(f.origin)}</div></div>
+                        <div class="flight-line"><div class="flight-line-track"></div><div class="flight-line-plane">&#9992;&#65039;</div><div class="flight-duration">${esc(f.duration)}</div></div>
+                        <div class="flight-time-block"><div class="flight-time">${esc(arr.time)}<span style="font-size:12px;font-weight:500;margin-left:1px">${esc(arr.period)}</span></div><div class="flight-code">${esc(f.destination)}</div></div>
                     </div>
                     <div class="flight-meta">
-                        <div class="flight-info"><span class="flight-info-item">${f.flight_number || ''}</span>${f.stops === 0 ? '<span class="nonstop-badge">Nonstop</span>' : '<span class="flight-info-item">' + (f.stops_text || f.stops + ' stop') + '</span>'}</div>
+                        <div class="flight-info"><span class="flight-info-item">${esc(f.flight_number)}</span>${f.stops === 0 ? '<span class="nonstop-badge">Nonstop</span>' : '<span class="flight-info-item">' + esc(f.stops_text || f.stops + ' stop') + '</span>'}</div>
                         <button class="book-btn" onclick="window.open('https://www.flyfrontier.com','_blank')">Book on Frontier</button>
                     </div>
+                    ${ageText(f.scanned_at) ? `<div class="flight-checked" data-at="${esc(f.scanned_at)}" data-prefix="Checked ">Checked ${ageText(f.scanned_at)}</div>` : ''}
                 </div></div>`;
             }).join('')}</div>` : ''}
+            ${supportNote}
         `;
     }
 
@@ -454,8 +505,14 @@
     }
 
     loadFlights();
-    setInterval(() => { loadFlights(); }, 300000);
-    setInterval(() => { const el = document.querySelector('.status-bar span:last-child'); if (el) el.textContent = 'Updated ' + timeAgo(state.lastChecked); }, 60000);
+    setInterval(() => { if (!state.loading) loadFlights(true); }, 300000);
+    setInterval(() => {
+        document.querySelectorAll('[data-at]').forEach(el => { el.textContent = (el.dataset.prefix || '') + ageText(el.dataset.at); });
+    }, 60000);
+    configReady.then(() => {
+        if (SUPPORT.url && !state.loading) render();
+        if (urlParams.get('popup') === '1') showSupport(true, true);   // the owner's preview from the back office
+    });
 
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js').then(reg => {

@@ -1,26 +1,27 @@
 """
-GoWild Scanner API Server.
-Serves cached GoWild flight data and triggers background scans.
+GoWild Scanner API server.
+Serves the app, the cached GoWild flights, the scanner worker API and the back office.
 """
 
+import asyncio
+import csv
 import hashlib
-import json
+import io
 import logging
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
-
-from fastapi import FastAPI, HTTPException, Query, Header, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from cache import FlightCache
+from fastapi import Body, FastAPI, HTTPException, Query, Header, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
-WORKER_KEY = os.environ.get("GOWILD_WORKER_KEY", "")
-CACHE_TTL = int(os.environ.get("GOWILD_CACHE_TTL", "30"))
+import config
+from backoffice import APP_CITIES, AdminAuth, AuthError, BackOffice, RateLimiter, iso
+from cache import FlightCache
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,14 +29,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger("gowild.server")
 
+STATIC = Path(__file__).parent / "static"
+STARTED_AT = datetime.now(tz=timezone.utc)
+COOKIE = "gw_admin"
+
+_env_ttl = os.environ.get("GOWILD_CACHE_TTL")
 cache = FlightCache()
-
-
-def _check_worker_key(key: str):
-    if not WORKER_KEY:
-        raise HTTPException(403, "Worker API not configured — set GOWILD_WORKER_KEY env var")
-    if not secrets.compare_digest(key, WORKER_KEY):
-        raise HTTPException(401, "Invalid worker key")
+office = BackOffice(cache, default_max_age=int(_env_ttl) if _env_ttl else None)
+auth = AdminAuth()
+limiter = RateLimiter()
 
 POPULAR_CITIES = [
     "ATL", "DEN", "DFW", "IAH", "LAX", "LAS", "MCO", "MIA", "ORD",
@@ -46,18 +48,74 @@ POPULAR_CITIES = [
 ]
 
 
+def _check_worker_key(key: str):
+    if not key or not secrets.compare_digest(key.encode(), config.worker_key().encode()):
+        raise HTTPException(401, "Invalid worker key")
+
+
+def _day(offset: int = 0) -> str:
+    return (datetime.now() + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+
+def _check_date(date: str | None):
+    """Accept the days around today, so a phone in another time zone is never turned away.
+    Days the scanner has not covered simply come back empty."""
+    if date is None:
+        return
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "Date must look like 2026-12-13")
+    if not _day(-1) <= date <= _day(2):
+        raise HTTPException(400, "GoWild is only available for today and tomorrow")
+
+
+def _max_age() -> int:
+    return office.settings()["max_age_minutes"]
+
+
+_APP_CITY_SET = frozenset(APP_CITIES)
+
+
+def _count_lookup(request: Request, origin: str, auto: int):
+    """Count a lookup someone asked for. The app's own background refreshes pass auto=1.
+    Only the app's own cities are counted, and only so many an hour from one address,
+    so nobody can fill the database by hammering this."""
+    if auto or origin not in _APP_CITY_SET:
+        return
+    if not limiter.allow(f"lookup:{_client_ip(request)}", 2000, 3600):
+        return
+    try:
+        office.record_lookup(origin, request.headers.get("x-gw-device"))
+    except Exception:
+        logger.exception("Could not count the lookup")
+
+
+async def _housekeeping():
+    while True:
+        try:
+            await asyncio.to_thread(cache.cleanup)
+            await asyncio.to_thread(office.prune)
+        except Exception:
+            logger.exception("Housekeeping failed")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("GoWild Scanner API starting up")
-    cache.cleanup()
+    if auth.setup_code():
+        logger.info("Back office password not set yet. The setup code is in %s", config.SETUP_CODE_PATH)
+    task = asyncio.create_task(_housekeeping())
     yield
+    task.cancel()
     logger.info("GoWild Scanner API shutting down")
 
 
 app = FastAPI(
     title="GoWild Scanner API",
     description="Find Frontier Airlines GoWild pass flights",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -69,22 +127,22 @@ app.add_middleware(
 )
 
 
+# ── Flights (what the app reads) ───────────────────────────────────────────
+
 @app.get("/api/flights")
-async def get_flights(
-    origin: str = Query(..., min_length=3, max_length=3, description="3-letter airport code"),
+def get_flights(
+    request: Request,
+    origin: str = Query(..., pattern="^[A-Za-z]{3}$", description="3-letter airport code"),
     date: str | None = Query(None, description="Date in YYYY-MM-DD format"),
+    auto: int = Query(0),
 ):
-    """Get GoWild flights from a departure city. Returns cached results from Pi Zero workers."""
+    """Get GoWild flights from a departure city, from what the scanners have stored."""
     origin = origin.upper()
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-
-    if date and date not in (today, tomorrow):
-        raise HTTPException(400, "GoWild is only available for today and tomorrow")
-
-    flights = cache.get_flights(origin, date, max_age_minutes=CACHE_TTL)
-    is_stale = cache.is_stale(origin, date or today, max_age_minutes=CACHE_TTL)
+    _check_date(date)
+    max_age = _max_age()
+    flights = cache.get_flights(origin, date, max_age_minutes=max_age)
+    is_stale = cache.is_stale(origin, date or _day(), max_age_minutes=max_age)
+    _count_lookup(request, origin, auto)
 
     return {
         "origin": origin,
@@ -96,24 +154,22 @@ async def get_flights(
 
 
 @app.get("/api/scan-all")
-async def scan_all_cached(
-    origin: str = Query(..., min_length=3, max_length=3),
+def scan_all_cached(
+    request: Request,
+    origin: str = Query(..., pattern="^[A-Za-z]{3}$"),
     date: str | None = Query(None),
-    limit: int = Query(43, ge=1, le=43),
+    limit: int = Query(43, ge=1, le=200),
+    auto: int = Query(0),
 ):
-    """Return all cached flights from an origin. Instant — no browser needed.
-    Pi Zero workers keep the cache fresh in the background."""
+    """Return all stored flights from an origin. Instant: the scanners keep it fresh
+    in the background."""
     origin = origin.upper()
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    date = date or tomorrow
-
-    if date not in (today, tomorrow):
-        raise HTTPException(400, "GoWild is only available for today and tomorrow")
-
-    flights = cache.get_flights(origin, date, max_age_minutes=CACHE_TTL)
-    is_stale = cache.is_stale(origin, date, max_age_minutes=CACHE_TTL)
+    date = date or _day(1)
+    _check_date(date)
+    max_age = _max_age()
+    flights = cache.get_flights(origin, date, max_age_minutes=max_age)
+    is_stale = cache.is_stale(origin, date, max_age_minutes=max_age)
+    _count_lookup(request, origin, auto)
 
     return {
         "origin": origin,
@@ -121,15 +177,68 @@ async def scan_all_cached(
         "flights": flights,
         "count": len(flights),
         "fresh": not is_stale,
-        "cache_ttl_minutes": CACHE_TTL,
+        "cache_ttl_minutes": max_age,
+        "checked": cache.scan_summary(origin, date),
     }
 
 
-# ── Worker API (Pi Zero scanners POST results here) ──────────────────
+@app.get("/api/config")
+def app_config():
+    """What the app needs to know about supporting it."""
+    s = office.settings()
+    return {
+        "donate_url": s["donate_url"],
+        "donate_amount": s["donate_amount"],
+        "donate_prompt": bool(s["donate_prompt"] and s["donate_url"]),
+    }
+
+
+@app.post("/api/event")
+def app_event(request: Request, body: dict = Body(...)):
+    """The app reports that the support pop-up was shown or used. Counts only."""
+    if limiter.allow(f"event:{_client_ip(request)}", 60, 60):
+        office.record_event(str(body.get("kind", "")))
+    return Response(status_code=204)
+
+
+# ── Worker API (scanners report here) ──────────────────────────────────────
+
+@app.post("/api/worker/next")
+def worker_next(body: dict = Body(...), x_worker_key: str = Header(None)):
+    """The scanner on this machine asks what to search next."""
+    _check_worker_key(x_worker_key or "")
+    return office.next_batch(
+        str(body.get("worker_id", "unknown")),
+        int(body.get("capacity") or 1),
+        allow_guess=bool(body.get("markets_failed")),
+    )
+
+
+@app.post("/api/worker/report")
+def worker_report(body: dict = Body(...), x_worker_key: str = Header(None)):
+    """...and reports what each search found."""
+    _check_worker_key(x_worker_key or "")
+    worker_id = str(body.get("worker_id", "unknown"))
+    result = office.record_results(worker_id, body.get("results") or [], body.get("seconds"))
+    logger.info("Worker %s reported: %s", worker_id, result)
+    return {"status": "ok", **result}
+
+
+@app.post("/api/worker/markets")
+def worker_markets(body: dict = Body(...), x_worker_key: str = Header(None)):
+    """The scanner passes on Frontier's public list of routes."""
+    _check_worker_key(x_worker_key or "")
+    try:
+        count = office.set_markets(body.get("markets") or [])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    logger.info("Route list updated: %d routes", count)
+    return {"status": "ok", "routes": count}
+
 
 @app.post("/api/worker/submit")
 async def worker_submit(request: Request, x_worker_key: str = Header(None)):
-    """Pi Zero workers POST scanned flight data here.
+    """Older scanners (GitHub Actions, Raspberry Pi) POST scanned flight data here.
     Body: {"flights": [...], "worker_id": "pi-kitchen"}"""
     _check_worker_key(x_worker_key or "")
 
@@ -139,6 +248,7 @@ async def worker_submit(request: Request, x_worker_key: str = Header(None)):
     scanned_routes = body.get("scanned_routes", [])
 
     cache.store_flights(flights, scanned_routes=scanned_routes)
+    office.record_legacy_submit(worker_id, flights, scanned_routes)
     logger.info("Worker %s submitted %d flights (%d routes scanned)", worker_id, len(flights), len(scanned_routes))
 
     return {"status": "ok", "stored": len(flights), "worker": worker_id}
@@ -151,18 +261,17 @@ async def worker_assignments(
     x_worker_key: str = Header(None),
 ):
     """Tell a Pi worker which routes to scan next.
-    Each worker gets 1 stale origin-date with a small slice of destinations.
-    With 70+ Pi Zeros each getting ~10 destinations, full coverage happens fast."""
+    Each worker gets 1 stale origin-date with a small slice of destinations."""
     _check_worker_key(x_worker_key or "")
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    today, tomorrow = _day(), _day(1)
+    ttl = office.settings()["all_minutes"]
 
     # Collect all stale origin-date combos
     stale = []
     for origin in POPULAR_CITIES[:15]:
         for date in [today, tomorrow]:
-            if cache.is_stale(origin, date, max_age_minutes=CACHE_TTL):
+            if cache.is_stale(origin, date, max_age_minutes=ttl):
                 stale.append((origin, date))
 
     if not stale:
@@ -186,7 +295,7 @@ async def worker_assignments(
         "worker_id": worker_id,
         "routes": [{"origin": origin, "date": date, "destinations": dest_slice}],
         "total_stale": len(stale),
-        "cache_ttl_minutes": CACHE_TTL,
+        "cache_ttl_minutes": ttl,
     }
 
 
@@ -195,21 +304,21 @@ async def worker_status(x_worker_key: str = Header(None)):
     """Check which origins have fresh data."""
     _check_worker_key(x_worker_key or "")
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    today, tomorrow = _day(), _day(1)
+    ttl = _max_age()
 
     coverage = {}
     for origin in POPULAR_CITIES[:15]:
-        fresh_today = not cache.is_stale(origin, today, max_age_minutes=CACHE_TTL)
-        fresh_tomorrow = not cache.is_stale(origin, tomorrow, max_age_minutes=CACHE_TTL)
-        flights_today = len(cache.get_flights(origin, today, max_age_minutes=CACHE_TTL))
-        flights_tomorrow = len(cache.get_flights(origin, tomorrow, max_age_minutes=CACHE_TTL))
+        fresh_today = not cache.is_stale(origin, today, max_age_minutes=ttl)
+        fresh_tomorrow = not cache.is_stale(origin, tomorrow, max_age_minutes=ttl)
+        flights_today = len(cache.get_flights(origin, today, max_age_minutes=ttl))
+        flights_tomorrow = len(cache.get_flights(origin, tomorrow, max_age_minutes=ttl))
         coverage[origin] = {
             "today": {"fresh": fresh_today, "flights": flights_today},
             "tomorrow": {"fresh": fresh_tomorrow, "flights": flights_tomorrow},
         }
 
-    return {"coverage": coverage, "cache_ttl_minutes": CACHE_TTL}
+    return {"coverage": coverage, "cache_ttl_minutes": ttl}
 
 
 @app.get("/api/cities")
@@ -224,8 +333,8 @@ async def get_status():
     origins = cache.get_all_origins()
     return {
         "cached_origins": origins,
-        "worker_key_set": bool(WORKER_KEY),
-        "cache_ttl_minutes": CACHE_TTL,
+        "worker_key_set": True,
+        "cache_ttl_minutes": _max_age(),
         "server_time": datetime.now(tz=timezone.utc).isoformat(),
     }
 
@@ -235,12 +344,214 @@ async def health():
     return {"status": "ok", "timestamp": datetime.now(tz=timezone.utc).isoformat()}
 
 
+# ── Back office ────────────────────────────────────────────────────────────
+
+def _client_ip(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded and host in ("127.0.0.1", "::1"):  # behind a proxy on this machine
+        return forwarded.split(",")[-1].strip()
+    return host
+
+
+def _is_https(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+
+
+def _signed_in(request: Request) -> bool:
+    return auth.check_token(request.cookies.get(COOKIE))
+
+
+def _require_admin(request: Request, write: bool = False):
+    # Changes must carry a header a page on another site cannot add.
+    if write and request.headers.get("x-gw-admin") != "1":
+        raise HTTPException(400, "Missing X-GW-Admin header")
+    if not _signed_in(request):
+        raise HTTPException(401, "Sign in first")
+
+
+def _start_session(request: Request) -> JSONResponse:
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        COOKIE, auth.make_token(), max_age=auth.SESSION_DAYS * 86400,
+        httponly=True, samesite="strict", secure=_is_https(request), path="/",
+    )
+    return response
+
+
+def _throttle(request: Request, what: str):
+    ip = _client_ip(request)
+    if not (limiter.allow(f"{what}:{ip}", 8, 900) and limiter.allow(f"{what}:*", 60, 900)):
+        raise HTTPException(429, "Too many tries. Wait 15 minutes and try again.")
+    return ip
+
+
+@app.get("/api/admin/session")
+def admin_session(request: Request):
+    setup_needed = not auth.configured()
+    if setup_needed:
+        auth.setup_code()  # make sure the code file is there to be found
+    return {
+        "setup_needed": setup_needed,
+        "signed_in": _signed_in(request),
+        "min_password": auth.MIN_PASSWORD,
+    }
+
+
+@app.post("/api/admin/setup")
+def admin_setup(request: Request, body: dict = Body(...)):
+    if request.headers.get("x-gw-admin") != "1":
+        raise HTTPException(400, "Missing X-GW-Admin header")
+    ip = _throttle(request, "setup")
+    try:
+        auth.create_password(str(body.get("code", "")), str(body.get("password", "")))
+    except AuthError as e:
+        raise HTTPException(400, str(e))
+    office.log("sign-in", f"Back office password created from {ip}")
+    return _start_session(request)
+
+
+@app.post("/api/admin/login")
+def admin_login(request: Request, body: dict = Body(...)):
+    if request.headers.get("x-gw-admin") != "1":
+        raise HTTPException(400, "Missing X-GW-Admin header")
+    ip = _throttle(request, "login")
+    if not auth.configured():
+        raise HTTPException(409, "No password has been set yet.")
+    if not auth.check_password(str(body.get("password", ""))):
+        office.log("sign-in", f"Wrong password from {ip}")
+        raise HTTPException(401, "That password is not right.")
+    office.log("sign-in", f"Signed in from {ip}")
+    return _start_session(request)
+
+
+@app.post("/api/admin/logout")
+def admin_logout(request: Request):
+    auth.sign_out(request.cookies.get(COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(COOKIE, path="/")
+    return response
+
+
+@app.post("/api/admin/password")
+def admin_password(request: Request, body: dict = Body(...)):
+    _require_admin(request, write=True)
+    _throttle(request, "password")
+    try:
+        auth.change_password(str(body.get("current", "")), str(body.get("new", "")))
+    except AuthError as e:
+        raise HTTPException(400, str(e))
+    office.log("sign-in", "Password changed")
+    return _start_session(request)  # the old session stopped working with the old password
+
+
+@app.get("/api/admin/state")
+def admin_state(request: Request):
+    """Everything the back office page shows, in one go."""
+    _require_admin(request)
+    return {
+        "usage": office.usage(),
+        "donations": office.donations(),
+        "scanner": office.scanner_view(),
+        "settings": office.settings(),
+        "activity": office.activity(),
+        "server": {
+            "now": iso(office.now()),
+            "started_at": iso(STARTED_AT),
+            "data_dir": str(config.DATA_DIR),
+            "password_managed_by_env": auth.managed_by_env(),
+        },
+    }
+
+
+@app.post("/api/admin/settings")
+def admin_settings(request: Request, body: dict = Body(...)):
+    _require_admin(request, write=True)
+    try:
+        return {"settings": office.update_settings(body)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/admin/scanner/resume")
+def admin_scanner_resume(request: Request):
+    _require_admin(request, write=True)
+    office.resume()
+    return {"ok": True}
+
+
+@app.post("/api/admin/donations")
+def admin_add_donation(request: Request, body: dict = Body(...)):
+    _require_admin(request, write=True)
+    try:
+        return office.add_donation(
+            body.get("amount"), str(body.get("name") or ""), str(body.get("method") or ""),
+            str(body.get("note") or ""), str(body.get("day") or "") or None,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/admin/donations/{donation_id}/delete")
+def admin_delete_donation(donation_id: int, request: Request):
+    _require_admin(request, write=True)
+    if not office.delete_donation(donation_id):
+        raise HTTPException(404, "That entry is already gone")
+    return {"ok": True}
+
+
+def _csv_cell(value) -> str:
+    text = "" if value is None else str(value)
+    # Keep a spreadsheet from reading typed text as a formula.
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
+@app.get("/api/admin/export.csv")
+def admin_export(request: Request, what: str = Query("donations")):
+    _require_admin(request)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    if what == "donations":
+        writer.writerow(["date", "amount", "name", "method", "note"])
+        for row in office.donations()["rows"]:
+            writer.writerow([row["day"], f"{row['amount_cents'] / 100:.2f}", _csv_cell(row["name"]),
+                             _csv_cell(row["method"]), _csv_cell(row["note"])])
+    elif what == "usage":
+        writer.writerow(["date", "lookups", "people"])
+        for row in office.usage()["days"]:
+            writer.writerow([row["day"], row["lookups"], row["people"]])
+    else:
+        raise HTTPException(400, "what must be donations or usage")
+    return Response(out.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="gowild-{what}.csv"',
+        "Cache-Control": "no-store",
+    })
+
+
+@app.get("/admin")
+def serve_admin():
+    return HTMLResponse(
+        (STATIC / "admin.html").read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+        },
+    )
+
+
+# ── Pages ──────────────────────────────────────────────────────────────────
+
 @app.get("/sw.js")
 async def serve_service_worker():
     """Serve the service worker from root scope."""
-    sw_path = Path(__file__).parent / "static" / "sw.js"
+    sw_path = STATIC / "sw.js"
     if sw_path.exists():
-        from starlette.responses import Response
         return Response(
             sw_path.read_text(encoding="utf-8"),
             media_type="application/javascript",
@@ -249,12 +560,12 @@ async def serve_service_worker():
     raise HTTPException(404, "Service worker not found")
 
 
-app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @app.get("/landing")
 async def serve_landing():
-    landing_path = Path(__file__).parent / "static" / "landing.html"
+    landing_path = STATIC / "landing.html"
     if landing_path.exists():
         return HTMLResponse(
             landing_path.read_text(encoding="utf-8"),
@@ -265,7 +576,7 @@ async def serve_landing():
 
 @app.get("/")
 async def serve_frontend():
-    index_path = Path(__file__).parent / "static" / "index.html"
+    index_path = STATIC / "index.html"
     if index_path.exists():
         return HTMLResponse(
             index_path.read_text(encoding="utf-8"),
