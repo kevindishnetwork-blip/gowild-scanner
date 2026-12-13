@@ -1441,6 +1441,241 @@ class ScoreCardTests(PublicCopyCase):
         self.assertEqual([r[0] for r in self.home._conn().execute("SELECT date FROM direct_flights")], ["2026-12-13"])
 
 
+class StandbyTests(PublicCopyCase):
+    """A backup on another internet line: it waits while home works, carries on when home goes
+    dark, and hands back. Only one place may ever work at a time."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = datetime.now(tz=timezone.utc)       # flights are stamped with the real time
+        self.keys = {"first": "f" * 43, "second": "s" * 43}
+        path = Path(_TMP) / f"standby-{self.name}.sha256"
+        path.write_text("# in line\n" + "".join(
+            f"{name} {config.key_fingerprint(key)}\n" for name, key in self.keys.items()) + "bad line here\n", "utf-8")
+        self.addCleanup(setattr, config, "STANDBY_KEYS_PATH", config.STANDBY_KEYS_PATH)
+        config.STANDBY_KEYS_PATH = path
+        self.home_up = self.site_up = True
+        self.home.update_settings({"scanner_enabled": True, "direct_only": False, "popular_routes": 2})
+        self.home.set_markets(MARKETS)
+        self.backup = self.standby("first")
+
+    def standby(self, name):
+        import standby
+        office = BackOffice(db_path=os.path.join(_TMP, f"{name}-{self.name}.db"), standby=True)
+        office.now, office.day = (lambda: self.clock), self.home.day
+        return standby.Standby(office, name, self.keys[name], "https://home.example", "https://public.example",
+                               send=self.post, clock=lambda: self.clock.timestamp())
+
+    def post(self, url, payload, headers, timeout):
+        import urllib.error
+        payload = json.loads(json.dumps(payload))
+        at_home = url == "https://home.example/api/worker/standby"
+        if not (self.home_up if at_home else self.site_up):
+            raise urllib.error.URLError("dark")
+        place, name = config.standby_for(headers["X-Standby-Key" if at_home else "X-Mirror-Key"])
+        reply = (self.home.standby_sync(name, place, payload) if at_home
+                 else self.public.mirror_apply(payload, place=place))
+        return json.loads(json.dumps(reply))
+
+    def minutes(self, n, *backups, carrier=True):
+        for _ in range(n):
+            self.later(1)
+            if self.home_up:
+                self.home._meta_set("worker_seen", {"id": "pc", "at": iso(self.clock)})
+                if carrier:
+                    self.carrier.round_trip()
+            for backup in backups or (self.backup,):
+                backup.round()
+
+    def next(self, backup=None):
+        return (backup or self.backup).ask("/api/worker/next", {})
+
+    def numbers(self, office, origin="DEN"):
+        return sorted(f[1] for f in self.shown(office, origin)[0])
+
+    def test_it_waits_and_keeps_a_copy_while_home_works(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.minutes(30)
+        self.assertFalse(self.backup.feeding)
+        self.assertEqual(self.next()["routes"], [])
+        self.assertEqual(self.shown(self.backup.office), self.shown(self.home))
+        self.assertEqual(self.backup.office.settings(), self.home.settings())
+        self.assertEqual(self.public.mirror_health()["fed_by"], "home")
+        first, second = self.home.scanner_view()["backups"]           # what the back office shows
+        self.assertEqual((first["name"], first["place"], first["feeding"], first["cover"]), ("first", 1, False, None))
+        self.assertLess(first["seconds_ago"], 600)
+        self.assertEqual((second["name"], second["seconds_ago"]), ("second", None))
+        self.backup.name = "shed-pi"                                  # its own name is told to home only
+        self.backup.exchange()
+        self.assertEqual(self.home.standby_view()[0]["name"], "shed-pi")
+
+    def test_the_published_list_of_backups_is_well_formed_and_names_no_place(self):
+        path = Path(config.APP_DIR) / "deploy" / "mirror" / "standby-keys.sha256"
+        config.STANDBY_KEYS_PATH = path
+        lines = [line for line in path.read_text("utf-8").splitlines() if line and not line.startswith("#")]
+        self.assertEqual([name for name, _ in config.standbys()], [f"backup-{i}" for i in range(1, len(lines) + 1)])
+
+    def test_it_takes_over_when_home_goes_dark_and_hands_back_what_it_found(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.minutes(6)
+        self.home_up = False
+        self.minutes(9)
+        self.assertFalse(self.backup.feeding)                         # not yet ten minutes
+        self.minutes(3)
+        self.assertTrue(self.backup.feeding and self.backup.searching())
+        self.assertEqual(self.public.mirror_health()["fed_by"], "backup")
+        self.assertEqual(self.numbers(self.public), ["F9 1"])         # the public list did not blink
+        plan = self.next()
+        self.assertEqual((len(plan["routes"]), plan["tabs"]), (1, 1))
+        r = {k: plan["routes"][0][k] for k in ("origin", "destination", "date")}
+        self.backup.ask("/api/worker/report", {"seconds": 9, "results": [
+            {**r, "status": "ok", "flights": [flight(r["origin"], r["destination"], r["date"], "F9 77")]}]})
+        self.assertEqual(self.next()["routes"], [])                   # the same hourly limit
+        self.minutes(1)
+        found = lambda office: "F9 77" in [f["flight_number"] for f in office.cache.get_flights(r["origin"], r["date"], 600)]
+        self.assertTrue(found(self.public))
+        self.home_up = True
+        self.minutes(3)
+        self.assertFalse(self.backup.feeding or self.backup.searching())
+        self.assertEqual(self.public.mirror_health()["fed_by"], "home")
+        self.assertTrue(found(self.home) and found(self.public))      # nothing lost on the way back
+        self.assertEqual(self.home._meta_get("limit_last"), self.backup.office._meta_get("limit_last"))
+        self.assertIn("first covered from", " ".join(a["detail"] for a in self.home.activity()))
+        self.assertEqual(len([a for a in self.home.activity() if a["kind"] == "backup"]), 1)
+
+    def test_a_pause_is_not_an_outage_and_goes_along_when_there_is_one(self):
+        for _ in range(3):
+            self.home._after_batch(0, 1, 0)                           # refused three times: 40 minutes
+        self.minutes(30)
+        self.assertFalse(self.backup.feeding)
+        for _ in range(2):
+            self.home._after_batch(0, 1, 0)                           # 160 minutes
+        self.minutes(6)
+        self.home_up = False
+        self.minutes(12)
+        self.assertTrue(self.backup.feeding)
+        self.assertEqual(self.next()["routes"], [])
+        self.assertIn("paused_until", self.next())
+
+    def test_the_switch_at_home_counts_here_too(self):
+        self.home.update_settings({"scanner_enabled": False})
+        self.minutes(6)
+        self.home_up = False
+        self.minutes(12)
+        self.assertTrue(self.backup.feeding)
+        self.assertEqual((self.next()["enabled"], self.next()["routes"]), (False, []))
+
+    def test_it_feeds_but_does_not_search_while_home_still_searches(self):
+        self.minutes(6)
+        self.minutes(15, carrier=False)
+        self.assertTrue(self.backup.feeding)
+        self.assertFalse(self.backup.searching())
+
+    def test_without_a_copy_of_home_it_leaves_the_public_list_alone(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.carrier.round_trip()
+        self.home_up = False
+        self.minutes(20)
+        self.assertFalse(self.backup.feeding)
+        self.assertEqual(self.numbers(self.public), ["F9 1"])
+
+    def test_without_the_referee_it_stands_down(self):
+        self.minutes(6)
+        self.home_up = False
+        self.minutes(12)
+        self.assertTrue(self.backup.searching())
+        self.site_up = False
+        self.minutes(1)
+        self.assertFalse(self.backup.feeding or self.backup.searching())
+
+    def test_two_backups_stand_in_line(self):
+        second = self.standby("second")
+        self.minutes(6, self.backup, second)
+        self.home_up = False
+        self.minutes(15, self.backup, second)
+        self.assertEqual((self.backup.feeding, second.feeding), (True, False))
+        self.minutes(12, second)                                      # the first has gone dark as well
+        self.assertTrue(second.feeding)
+
+    def test_the_newer_check_wins_and_junk_is_left_out(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        route = lambda number, at: {"origin": "DEN", "destination": "LAS", "date": self.DAY, "scanned_at": at,
+                                    "flights": [flight("DEN", "LAS", self.DAY, number)]}
+        for number, shift in (("F9 2", -60), ("F9 3", 600)):          # an older check, and a clock hours ahead
+            self.home.take_handover({"routes": [route(number, iso(self.clock + timedelta(minutes=shift)))]})
+            self.assertEqual(self.numbers(self.home), ["F9 1"])
+        self.home.take_handover({"routes": [route("F9 4", iso(self.clock + timedelta(minutes=2)))]})
+        self.assertEqual(self.numbers(self.home), ["F9 4"])
+        for junk in (None, [], {"routes": "x", "attempts": [1, ["DEN"]], "known": [["DEN", "LAS", 5, None, "x"]],
+                                "stats": [["DEN", "LAS", 1, 9, None]], "pause": "x", "limit_last": 7}):
+            self.home.take_handover(junk)
+        self.assertFalse(self.home.pause_state()["paused"])
+
+    def test_nothing_private_is_handed_over(self):
+        self.home.add_donation(16, name="Pat Donor")
+        self.home.record_lookup("DEN", "some-device")
+        text = json.dumps(self.home.handover())
+        self.assertNotIn("Pat Donor", text)
+        self.assertEqual(set(self.home.handover(everything=False)),
+                         {"routes", "attempts", "known", "stats", "pause", "limit_last"})
+        self.assertEqual(self.public.mirror_apply({}, place=1)["usage"], {})
+
+    def test_a_pause_cleared_by_hand_stays_cleared(self):
+        self.home._after_batch(0, 1, 0)
+        old = self.home.handover(everything=False)
+        self.later(1)
+        self.home.resume()
+        self.home.take_handover(old)
+        self.assertFalse(self.home.pause_state()["paused"])
+
+
+class StandbySetupTests(unittest.TestCase):
+    def test_it_makes_its_own_key_once_and_prints_only_the_fingerprint(self):
+        import contextlib
+        import io
+        import standby
+        old, standby.SETUP_PATH = standby.SETUP_PATH, Path(_TMP) / "standby-setup.json"
+        said = []
+        try:
+            for home in ("https://home.example/", "https://home2.example"):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(standby.setup("pi-1", home, "https://public.example"), 0)
+                said.append(out.getvalue().strip())
+            cfg = standby.load()
+            self.assertEqual((cfg["name"], cfg["home"]), ("pi-1", "https://home2.example"))
+            self.assertEqual(said, [config.key_fingerprint(cfg["key"])] * 2)                 # the key stayed the same
+            self.assertNotIn(cfg["key"], "".join(said))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(standby.setup("bad name", "https://a.example", "https://b.example"), 2)
+                self.assertEqual(standby.setup("ok", "http://a.example", "https://b.example"), 2)
+        finally:
+            standby.SETUP_PATH = old
+
+
+class StandbyDoorTests(unittest.TestCase):
+    """The one private path a customer-site device may reach, and only with a backup's key."""
+
+    def test_only_the_backups_key_opens_it_and_it_opens_nothing_else(self):
+        from fastapi.testclient import TestClient
+        import server
+        key, path = "d" * 43, Path(_TMP) / "standby-door.sha256"
+        path.write_text(f"door {config.key_fingerprint(key)}\n", "utf-8")
+        old, config.STANDBY_KEYS_PATH, server.PRIVATE_MODE = config.STANDBY_KEYS_PATH, path, "tailscale"
+        try:
+            c, device = TestClient(server.app), {"x-forwarded-for": "100.64.0.9"}      # no person behind it
+            go = lambda where, headers: c.post(where, json={}, headers={**device, **headers}).status_code
+            self.assertEqual(go("/api/worker/standby", {"X-Standby-Key": key}), 200)
+            self.assertEqual(go("/api/worker/standby", {"X-Standby-Key": "e" * 43}), 401)
+            self.assertEqual(go("/api/worker/standby", {"X-Standby-Key": key, "tailscale-funnel-request": "1"}), 404)
+            self.assertEqual(go("/api/worker/next", {"X-Worker-Key": key}), 404)
+            self.assertEqual(c.get("/admin", headers=device).status_code, 404)
+            person = {"tailscale-user-login": "owner@example.com"}
+            self.assertEqual(go("/api/worker/next", {**person, "X-Worker-Key": key}), 401)
+        finally:
+            config.STANDBY_KEYS_PATH, server.PRIVATE_MODE = old, ""
+
+
 class PublicCopyHttpTests(unittest.TestCase):
     """The same server, started as a public copy: flights and the app, nothing else."""
 

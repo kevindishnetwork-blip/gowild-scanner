@@ -271,6 +271,12 @@
             return { level: 'off', label: 'Off',
                      text: 'The scanner is switched off. Nothing is checking Frontier, so the app only has what was found earlier.' };
         }
+        const helper = (sc.backups || []).find((b) => b.searching && b.seconds_ago != null && b.seconds_ago <= 600);
+        if (programDown && helper) {
+            return { level: 'warning', label: 'Backup at work',
+                     text: helper.name + ' is doing the searches. The scanner program on the PC ' +
+                           (seen == null ? 'has not checked in yet.' : 'last checked in ' + ago(seen / 60) + '.') };
+        }
         if (programDown) {
             return { level: 'critical', label: 'Not running',
                      text: 'The scanner is switched on, but the scanner program on the PC ' +
@@ -451,6 +457,42 @@
            h('div', { class: 'actions' }, button, message));
     }
 
+    // The backups: small computers somewhere else that carry on when this end goes dark.
+    function backupCard(backups) {
+        if (!backups || !backups.length) return null;
+        const searches = (count) => n(count) + (count === 1 ? ' search' : ' searches');
+        const status = (b) => {
+            const seen = b.seconds_ago;
+            if (seen == null) {
+                return { level: 'warning', label: 'Not heard yet', text: 'It has a place in line but has not checked in yet.' };
+            }
+            if (seen > 1200) {
+                return { level: 'critical', label: 'Not answering',
+                         text: 'Last checked in ' + ago(seen / 60) + '. Make sure it has power and internet.' };
+            }
+            if (b.feeding) {
+                return { level: 'warning', label: 'Covering',
+                         text: 'Feeding the public site' + (b.searching ? ' and searching' : '') + ' since ' +
+                               clock(b.cover.from) + ': ' + searches(b.cover.searches) + ' so far.' };
+            }
+            if (b.browser === false) {
+                return { level: 'serious', label: 'Needs a look',
+                         text: 'It checks in, but its browser does not start, so it could not search.' };
+            }
+            return { level: 'good', label: 'Ready',
+                     text: 'Checked in ' + ago(seen / 60) + '. It steps in when this end has been quiet for ' +
+                           n(b.quiet_minutes) + ' minutes.' };
+        };
+        return card('Backup',
+            backups.map((b) => [
+                h('p', null, h('b', null, b.name), backups.length > 1 ? ' · number ' + n(b.place) + ' in line' : ''),
+                statusRow(status(b)),
+                b.cover && b.cover.to ? h('p', { class: 'note' }, 'Last covered from ' + dateTime(b.cover.from) + ' to ' +
+                    dateTime(b.cover.to) + ', ' + searches(b.cover.searches) + '.') : null]),
+            h('p', { class: 'note' }, 'A backup is on another internet line. It follows this switch, this hourly limit ' +
+              'and any pause, and only one place works at a time.'));
+    }
+
     // What the landing page's score card is showing, or would show.
     function scoreCard(score, maxAge) {
         if (!score || !(score.days || []).length) return null;
@@ -599,6 +641,7 @@
                 h('p', { class: 'note' }, 'A route counts as nonstop for ' + n(direct.days) +
                   ' days after a nonstop flight was last seen on it. To search every route again, untick "Only search routes that fly nonstop" below.')) : null,
             scoreCard(sc.score, set.max_age_minutes),
+            backupCard(sc.backups),
             card('Pace', h('p', { class: 'sub' }, 'Changes take effect on the next round of searches.'),
                  settingsForm(parts, null, 'Save pace')),
             card('Departure cities',

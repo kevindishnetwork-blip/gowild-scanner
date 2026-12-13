@@ -369,6 +369,7 @@ async def scan_route_detailed(page, origin, dest, date_str, seen=None):
 async def launch_browser(pw):
     return await pw.chromium.launch(
         headless=True,
+        executable_path=os.environ.get("GOWILD_CHROMIUM") or None,   # None: the one Playwright brings
         args=[
             "--no-sandbox",
             "--disable-dev-shm-usage",

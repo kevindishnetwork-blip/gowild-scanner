@@ -8,6 +8,7 @@ Everything that has to survive a restart lives in DATA_DIR (default: ./data):
     setup-code.txt   one-time code for creating the back office password (deleted once used)
     remote.json      only on a scanner-only machine: the server it reports to, and that server's key;
                      also the public copy this machine carries the flight list to, and its key
+    standby.json     only on a backup: its name, its key, and the addresses of home and the public copy
     logs/            server and scanner logs
 
 Hosted deployments can point GOWILD_DATA_DIR / GOWILD_DB_PATH somewhere else and pass
@@ -29,6 +30,7 @@ CONFIG_PATH = DATA_DIR / "config.json"
 SETUP_CODE_PATH = DATA_DIR / "setup-code.txt"
 REMOTE_PATH = DATA_DIR / "remote.json"
 MIRROR_KEY_HASH_PATH = APP_DIR / "deploy" / "mirror" / "relay-key.sha256"
+STANDBY_KEYS_PATH = APP_DIR / "deploy" / "mirror" / "standby-keys.sha256"
 LOG_DIR = DATA_DIR / "logs"
 
 _lock = threading.Lock()
@@ -171,6 +173,46 @@ def mirror_key_ok(key: str) -> bool:
     if not expected or not isinstance(key, str) or not 32 <= len(key) <= 200:
         return False
     return hmac.compare_digest(key_fingerprint(key), expected)
+
+
+# A backup (standby.py) is another machine, on another internet line, that carries on when
+# home goes dark. Each one has a key of its own, made on that machine and never leaving it.
+# Home and the public copy hold only the fingerprints, in the order the backups stand in
+# line; taking a line out of the file shuts that backup out. The file is published with the
+# code, so the names in it say nothing about where a backup stands.
+
+def standbys() -> list[tuple[str, str]]:
+    """The backups in line, the first to step in first, as (name, key fingerprint)."""
+    try:
+        text = STANDBY_KEYS_PATH.read_text("utf-8")
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        parts = line.split("#", 1)[0].split()
+        if len(parts) != 2:
+            continue
+        name, value = parts[0], parts[1].lower()
+        if (is_standby_name(name) and len(value) == 64
+                and all(c in "0123456789abcdef" for c in value)):
+            found.append((name, value))
+    return found
+
+
+def is_standby_name(name) -> bool:
+    return (isinstance(name, str) and 0 < len(name) <= 40 and name[0].isalnum() and name.isascii()
+            and all(c.isalnum() or c == "-" for c in name))
+
+
+def standby_for(key: str) -> tuple[int, str] | None:
+    """The backup this key belongs to, as (its place in line from 1, its name), or None."""
+    if not isinstance(key, str) or not 32 <= len(key) <= 200:
+        return None
+    given = key_fingerprint(key)
+    for place, (name, expected) in enumerate(standbys(), 1):
+        if hmac.compare_digest(given, expected):
+            return place, name
+    return None
 
 
 def worker_key() -> str:

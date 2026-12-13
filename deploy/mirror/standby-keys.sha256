@@ -1,0 +1,7 @@
+# The backups that may carry on when home goes dark, the first to step in first. Each line is a
+# plain name and the SHA-256 fingerprint of that backup's key. This file is published with the
+# code, so the name should not say where the backup stands. The key was made on the machine itself
+# and never leaves it, and a fingerprint cannot be turned back into a key.
+# Made by:  sudo bash deploy/pi/install-standby.sh --name NAME --home URL --public URL
+# To shut a backup out, take its line out, then update home and the public site.
+backup-1 c4d6d042e9c3107df23671ab5fcc95ca87fa59a26717e40e9f25070c275de956

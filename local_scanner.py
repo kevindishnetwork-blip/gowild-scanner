@@ -133,8 +133,13 @@ class Scanner:
         return results
 
 
-async def main():
-    logger.info("GoWild local scanner starting (worker %s, server %s)", WORKER_ID, SERVER)
+async def main(ask=None):
+    """Work for the server until stopped. `ask(path, payload)` is how it is spoken to: over
+    the network, or straight to the copy a backup keeps (standby.py)."""
+    alone = ask is None
+    if alone:
+        ask = api
+        logger.info("GoWild local scanner starting (worker %s, server %s)", WORKER_ID, SERVER)
     scanner = Scanner()
     capacity = 6
     idle_since = None
@@ -144,7 +149,7 @@ async def main():
 
     while True:
         try:
-            plan = await asyncio.to_thread(api, "/api/worker/next", {
+            plan = await asyncio.to_thread(ask, "/api/worker/next", {
                 "worker_id": WORKER_ID, "capacity": capacity, "markets_failed": markets_failed,
             })
         except Exception as e:
@@ -154,7 +159,7 @@ async def main():
             continue
 
         enabled = bool(plan.get("enabled"))
-        if enabled != was_enabled:
+        if enabled != was_enabled and alone:
             logger.info("Scanner is switched %s", "ON" if enabled else "OFF (turn it on in the back office)")
             was_enabled = enabled
 
@@ -163,7 +168,7 @@ async def main():
             markets_failed = True
             if markets:
                 try:
-                    reply = await asyncio.to_thread(api, "/api/worker/markets", {"markets": markets})
+                    reply = await asyncio.to_thread(ask, "/api/worker/markets", {"markets": markets})
                     logger.info("Route list sent to the server: %s routes", reply.get("routes"))
                     markets_failed = False
                 except Exception as e:
@@ -197,7 +202,7 @@ async def main():
         seconds = round(time.time() - started, 1)
 
         try:
-            reply = await asyncio.to_thread(api, "/api/worker/report", {
+            reply = await asyncio.to_thread(ask, "/api/worker/report", {
                 "worker_id": WORKER_ID, "results": results, "seconds": seconds,
             })
             logger.info("Round done in %ss: %s", seconds,

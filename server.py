@@ -53,6 +53,9 @@ PRIVATE_MODE = os.environ.get("GOWILD_PRIVATE", "").strip().lower()
 PRIVATE_LOGINS = frozenset(
     x.strip().lower() for x in os.environ.get("GOWILD_PRIVATE_LOGINS", "").split(",") if x.strip())
 PRIVATE_PATHS = ("/admin", "/api/admin", "/api/worker", "/static/admin")
+# The one private path a machine with no person behind it may reach: a backup checking in.
+# It has to show a key of its own, and that key opens nothing else here.
+STANDBY_PATH = "/api/worker/standby"
 
 
 def private_request_allowed(headers) -> bool:
@@ -174,7 +177,8 @@ async def keep_private_paths_private(request: Request, call_next):
         hidden = True
     else:
         hidden = (PRIVATE_MODE == "tailscale" and path.startswith(PRIVATE_PATHS)
-                  and not private_request_allowed(request.headers))
+                  and not private_request_allowed(request.headers)
+                  and not (path == STANDBY_PATH and not request.headers.get("tailscale-funnel-request")))
     if hidden:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     return await call_next(request)
@@ -324,12 +328,27 @@ def worker_usage(body: dict = Body(...), x_worker_key: str = Header(None)):
 def mirror_sync(request: Request, body: dict = Body(...), x_mirror_key: str = Header(None)):
     """Public copy only: the carrier hands over the latest flight list and takes back the
     usage counts gathered here. It proves itself with a key this copy knows only the
-    fingerprint of."""
-    if not config.mirror_key_ok(x_mirror_key or ""):
+    fingerprint of. The key also says who it is: home, or one of the backups in line."""
+    key = x_mirror_key or ""
+    backup = None if config.mirror_key_ok(key) else config.standby_for(key)
+    if backup is None and not config.mirror_key_ok(key):
         if not limiter.allow(f"mirror:{_client_ip(request)}", 20, 300):
             raise HTTPException(429, "Too many tries")
         raise HTTPException(401, "Invalid key")
-    return office.mirror_apply(body)
+    return office.mirror_apply(body, place=backup[0] if backup else 0)
+
+
+@app.post("/api/worker/standby")
+def worker_standby(request: Request, body: dict = Body(...), x_standby_key: str = Header(None)):
+    """A backup on another internet line checks in: it takes a copy of what it needs to
+    carry on from here, and hands back what it found while it was covering."""
+    backup = config.standby_for(x_standby_key or "")
+    if backup is None:
+        if not limiter.allow(f"standby:{_client_ip(request)}", 20, 300):
+            raise HTTPException(429, "Too many tries")
+        raise HTTPException(401, "Invalid key")
+    place, name = backup
+    return office.standby_sync(name, place, body)
 
 
 @app.post("/api/worker/submit")

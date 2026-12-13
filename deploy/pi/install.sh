@@ -76,6 +76,10 @@ rm -rf "$APP.new"
 install -d -o root -g root -m 755 "$APP.new"
 cp -r "$SRC/server.py" "$SRC/backoffice.py" "$SRC/cache.py" "$SRC/config.py" \
       "$SRC/requirements.txt" "$SRC/static" "$APP.new/"
+if [ -f "$SRC/deploy/mirror/standby-keys.sha256" ]; then   # the backups it lets in, by key fingerprint
+    install -d -o root -g root -m 755 "$APP.new/deploy" "$APP.new/deploy/mirror"
+    cp "$SRC/deploy/mirror/standby-keys.sha256" "$APP.new/deploy/mirror/"
+fi
 chown -R root:root "$APP.new"
 chmod -R u=rwX,go=rX "$APP.new"
 rm -rf "$APP.old"

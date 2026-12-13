@@ -7,6 +7,7 @@ The app is free; it only asks for an optional donation.
 |---|---|---|
 | App | `static/index.html` | What people use. Reads flights from the server. |
 | Landing page | `static/landing.html` | Served at `/landing`. Shows the score card. |
+| Backup | `standby.py` | A small Pi on another internet line that carries on when home goes dark. |
 | Back office | `static/admin.*`, `backoffice.py` | Served at `/admin`. Usage, donations, scanner switch and pace, settings. |
 | Server | `server.py`, `cache.py`, `config.py` | Stores what the scanners find and serves everything above. |
 | Scanner on this PC | `local_scanner.py` | Asks the server what to search next and runs those searches. |
@@ -78,6 +79,43 @@ On the PC, `data\remote.json` (`{"server": "https://...", "worker_key": "..."}`)
 `run_local.py` to scanner-only: nothing on the PC listens any more, and the scanner
 reports to that server. `deploy/pi/save_link.py` writes that file from the installer's
 output. Delete the file to go back to running everything on the PC.
+
+## A backup on another internet line
+
+The scanning PC and the private server usually share one power line and one internet line, so
+one outage stops both. A backup is a small Raspberry Pi somewhere else that carries on alone
+until they are back. It is one program, `standby.py`, with nothing listening for connections.
+
+- **While home works** it waits. Every five minutes it takes a copy of the flights, what is
+  known about each route, the settings and any pause. Donations, the people counts and the
+  password are never in the copy.
+- **When home goes dark** it steps in after ten quiet minutes: it feeds the public site from its
+  copy, and searches if the scanning PC has gone quiet as well.
+- **When home is back** it stops, and hands over what it found. For each route and day the
+  newer check wins.
+
+The public site is the referee, because both places can reach it: it ignores a backup for as
+long as home is feeding it. Only one place works at a time, and a backup goes by home's On/Off
+switch and hourly limit and counts on from home's last search. A pause, or a scanner that is
+switched off, is not an outage, so a backup never steps in because of one, and a pause goes
+along when there is an outage.
+
+To set one up, copy the project folder to the Pi and run:
+
+```
+sudo bash deploy/pi/install-standby.sh --name NAME --home https://your-private-server --public https://your-public-site
+```
+
+It prints the fingerprint of a key made on that Pi. Add a line with a plain name and that
+fingerprint to `deploy/mirror/standby-keys.sha256` (the file is published with the code, so the
+name should not say where the backup stands), then update the private server and the public
+site. Several backups stand in line in the order of that file: the second steps in only when
+home and the first are both quiet. `--remove` takes a backup off a Pi again.
+
+The Pi usually has a job of its own, so the backup is last in line there for processor and
+disk, is the first thing stopped when memory runs out, and on the Tailscale network can reach
+the private server only. The Scanner page shows each backup: ready, covering, or not answering.
+Once a day it makes sure its browser still starts, and the page says so when it does not.
 
 ## A public copy on a web host
 

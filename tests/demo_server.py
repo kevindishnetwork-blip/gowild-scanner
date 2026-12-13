@@ -164,6 +164,11 @@ def seed(office):
         conn.execute(
             "INSERT OR REPLACE INTO scan_attempts (origin, destination, date, attempted_at, status, flights, leased_at) "
             "VALUES (?, ?, ?, ?, 'ok', ?, NULL)", (origin, dest, date, iso(at), count))
+    # A backup that checked in a minute ago, and covered for three hours yesterday.
+    office._meta_set("standbys", {"backup-1": {
+        "label": "shed-pi", "place": 1, "at": iso(now - timedelta(seconds=90)), "feeding": False,
+        "searching": False, "browser": True, "cover": {
+            "from": iso(now - timedelta(hours=26)), "to": iso(now - timedelta(hours=23)), "searches": 22}}}, commit=False)
     for i in range(34):
         found = rng.choice((0, 0, 1, 2, 3))
         conn.execute(

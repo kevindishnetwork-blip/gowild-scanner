@@ -98,6 +98,12 @@ class Carrier:
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CarrierError(f"Could not reach the public site: {getattr(e, 'reason', e)}")
 
+    def ask(self) -> dict:
+        """Where the public copy stands, without bringing it anything."""
+        self.state = None
+        self.state = self._mirror({})
+        return self.state
+
     def round_trip(self) -> dict:
         """Bring the public copy up to date and take its usage counts home."""
         try:

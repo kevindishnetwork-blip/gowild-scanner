@@ -96,6 +96,8 @@ MIRROR_USAGE_DAYS = 2      # today's and yesterday's counts travel back to the p
 MIRROR_MAX_DEVICES = 20000  # devices a day it reports; past this somebody is playing games
 MIRROR_MAX_ROWS = 60000    # counts the private server reads from one report
 MIRROR_FRESH_MINUTES = 5   # how long the public copy trusts "a scanner is at work" unrefreshed
+STANDBY_QUIET_MINUTES = 10   # a backup steps in once everyone ahead of it has been quiet this long
+STANDBY_RESTART_MINUTES = 3  # ...or this long after the public copy started and nobody ahead was heard
 MARKETS_MAX_AGE_HOURS = 24  # refresh Frontier's route list once a day
 PAUSE_STEPS = (10, 20, 40, 80, 160, 240)  # minutes to wait after trouble, growing each time
 DIRECT_DAYS = 21           # a route counts as flying nonstop this long after a nonstop was last seen on it
@@ -199,9 +201,10 @@ def clean_flight(f: dict) -> dict:
 
 class BackOffice:
     def __init__(self, cache: FlightCache | None = None, db_path: str | None = None,
-                 default_max_age: int | None = None, mirror: bool = False):
+                 default_max_age: int | None = None, mirror: bool = False, standby: bool = False):
         self.mirror = bool(mirror)        # True on the public copy
-        self._utc_offset = None           # public copy: the private server's clock, in minutes
+        self._utc_offset = None           # public copy or backup: home's clock, in minutes
+        self._first_asked = None          # public copy: when a backup first asked, since the start
         self.cache = cache or FlightCache(db_path)
         self._db_path = str(db_path or config.DB_PATH)
         self._local = threading.local()
@@ -211,7 +214,7 @@ class BackOffice:
         if default_max_age:
             self._defaults["max_age_minutes"] = max(5, min(1440, int(default_max_age)))
         self._init_db()
-        if self.mirror:
+        if self.mirror or standby:
             self._utc_offset = (self._meta_get("mirror_clock") or {}).get("utc_offset")
 
     # ── plumbing ────────────────────────────────────────────────────────────
@@ -952,6 +955,7 @@ class BackOffice:
 
     def resume(self):
         self._meta_set("pause_until", None, commit=False)
+        self._meta_set("pause_at", iso(self.now()), commit=False)
         self._meta_set("trouble_streak", 0)
         self.log("scanner", "Pause cleared by hand")
 
@@ -1111,12 +1115,14 @@ class BackOffice:
         """Back off when Frontier's site turns the scanner away or stops making sense."""
         if blocked == 0 and ok > 0:
             if self._meta_get("trouble_streak", 0):
+                self._meta_set("pause_at", iso(self.now()), commit=False)
                 self._meta_set("trouble_streak", 0)
             return
         if blocked == 0 and errors == 0:
             return
         streak = int(self._meta_get("trouble_streak", 0)) + 1
         self._meta_set("trouble_streak", streak, commit=False)
+        self._meta_set("pause_at", iso(self.now()), commit=False)
         kind = "blocked" if blocked else "errors"
         if kind == "errors" and streak < 3:  # a couple of failed searches is not a pattern yet
             self._conn().commit()
@@ -1266,6 +1272,7 @@ class BackOffice:
             "scope_routes": {name: len(self.routes(name)[0]) for name in ("top", "app", "network")},
             "direct": self.direct_view(s, now),
             "score": self.scorecard(),
+            "backups": self.standby_view(),
             "tiers": tiers,
             "hour": {"searches": last["searches"], "ok": last["ok"], "blocked": last["blocked"],
                      "errors": last["errors"], "flights": last["flights"]},
@@ -1320,6 +1327,19 @@ class BackOffice:
         conn.commit()
         return self._meta_get("dataset_id")
 
+    def _clock_offset(self) -> int:
+        """This server's clock, in minutes from UTC. On a backup, home's clock."""
+        if self._utc_offset is not None:
+            return self._utc_offset
+        offset = datetime.now().astimezone().utcoffset()
+        return int(offset.total_seconds() // 60) if offset is not None else 0
+
+    def _take_clock(self, offset) -> None:
+        if (isinstance(offset, int) and not isinstance(offset, bool) and -840 <= offset <= 840
+                and offset != self._utc_offset):
+            self._utc_offset = offset
+            self._meta_set("mirror_clock", {"utc_offset": offset})
+
     def mirror_export(self, after=0, dataset: str = "", limit=400) -> dict:
         """Private server: what a public copy needs, given the change number it has reached."""
         s, now = self.settings(), self.now()
@@ -1336,21 +1356,54 @@ class BackOffice:
         seen = parse_iso((self._meta_get("worker_seen") or {}).get("at"))
         active = bool(s["scanner_enabled"] and not self.pause_state()["paused"]
                       and seen and now - seen <= timedelta(minutes=3))
-        offset = datetime.now().astimezone().utcoffset()
         out.update({
             "dataset": mine, "after": 0 if reset else after, "reset": reset,
             "settings": {key: s[key] for key in MIRROR_SETTINGS},
-            "clock": {"utc_offset": int(offset.total_seconds() // 60) if offset is not None else 0},
+            "clock": {"utc_offset": self._clock_offset()},
             "scan": {"active": active,
                      "cities": sorted({origin for origin, _ in self.routes(s["scope"])[0]})},
             "score": {key: value for key, value in self.scorecard().items() if key in ("days", "checked_at")},
         })
         return out
 
-    def mirror_apply(self, payload) -> dict:
+    def _may_feed(self, place: int) -> bool:
+        """Public copy: may the backup at this place in line feed it now? Only while home and
+        every backup ahead of it are quiet. A pause or a switched-off scanner is not quiet:
+        home goes on feeding through both, so a backup never steps in because of one."""
+        now = self.now()
+        self._first_asked = self._first_asked or now
+        heard = self._meta_get("mirror_heard") or {}
+        for ahead in range(place):
+            at = parse_iso(heard.get(str(ahead)))
+            since, wait = ((at, STANDBY_QUIET_MINUTES) if at is not None
+                           else (self._first_asked, STANDBY_RESTART_MINUTES))
+            if now - since < timedelta(minutes=wait):
+                return False
+        return True
+
+    def _note_heard(self, place: int):
+        heard = self._meta_get("mirror_heard") or {}
+        heard[str(place)] = iso(self.now())
+        self._meta_set("mirror_heard", heard)
+
+    def mirror_apply(self, payload, place: int = 0) -> dict:
         """Public copy: store what the carrier brought, then say where this copy stands and
-        hand back the usage gathered here. An empty payload just asks where it stands."""
+        hand back the usage gathered here. An empty payload just asks where it stands.
+
+        `place` is who is asking, by the key they used: 0 is home, 1 and up are the backups
+        in line. `duty` in the answer tells a backup whether the job is its own right now;
+        what it brings is ignored when it is not. Home is always listened to, so it has the
+        job back the moment it returns."""
         payload = payload if isinstance(payload, dict) else {}
+        brings = isinstance(payload.get("scan"), dict)
+        if place:
+            self._note_heard(place)          # a backup that asks is there, and ahead of the next one
+            if not self._may_feed(place):
+                return {**self.mirror_state(), "usage": {}, "duty": False}
+        elif brings:
+            self._note_heard(0)              # home only counts as heard when it brings something
+        if brings and self._meta_get("mirror_by", 0) != place:
+            self._meta_set("mirror_by", place)
         applied = False
         with self._lock:
             routes, dataset = payload.get("routes"), payload.get("dataset")
@@ -1367,11 +1420,7 @@ class BackOffice:
             self._mirror_take_settings(payload.get("settings"))
             clock, scan = payload.get("clock"), payload.get("scan")
             if isinstance(clock, dict):
-                offset = clock.get("utc_offset")
-                if isinstance(offset, int) and not isinstance(offset, bool) and -840 <= offset <= 840:
-                    if offset != self._utc_offset:
-                        self._utc_offset = offset
-                        self._meta_set("mirror_clock", {"utc_offset": offset})
+                self._take_clock(clock.get("utc_offset"))
             score = self._clean_score(payload.get("score"))
             if score is not None:
                 self._meta_set("mirror_score", {**score, "at": iso(self.now())})
@@ -1383,7 +1432,10 @@ class BackOffice:
                     "cities": [c for c in cities if is_code(c)][:400] if isinstance(cities, list) else [],
                     "at": iso(self.now()),
                 })
-        return self.mirror_state(applied)
+        state = {**self.mirror_state(applied), "duty": True}
+        if place:
+            state["usage"] = {}              # the people counts are for home only
+        return state
 
     @staticmethod
     def _clean_routes(routes: list) -> list[dict]:
@@ -1458,7 +1510,8 @@ class BackOffice:
     def mirror_health(self) -> dict:
         """Public copy: when it last heard from the carrier, and how much it holds."""
         return {"synced_at": (self._meta_get("mirror_scan") or {}).get("at"),
-                "routes": self.cache.route_count()}
+                "routes": self.cache.route_count(),
+                "fed_by": "backup" if self._meta_get("mirror_by", 0) else "home"}
 
     def mirror_usage(self, source: str, usage, looking=None) -> dict:
         """Private server: add what people did on a public copy to the counts kept here.
@@ -1527,6 +1580,260 @@ class BackOffice:
 
 
 # ── signing in to the back office ───────────────────────────────────────────
+
+    # ── backups ──────────────────────────────────────────────────────────────
+    #
+    # A backup (standby.py) keeps its own copy of this database on another internet line, so
+    # it can carry on when home goes dark. The two exchange what they know here. The same
+    # rule works in both directions: for each route and day, the newer check wins.
+
+    def handover(self, everything: bool = True) -> dict:
+        """What another copy of this server needs to carry on from here: what was found for
+        today and tomorrow, what is known about each route, and any pause. With `everything`
+        also the settings, Frontier's route list and which cities people look up. Donations,
+        the people counts, the activity log and the password are never in it, because a
+        backup may stand in a place this server would not."""
+        conn, today = self._conn(), self.day(0)
+        listed: dict = {}
+        for r in conn.execute("SELECT * FROM direct_flights WHERE date >= ?", (today,)):
+            listed.setdefault((r["origin"], r["destination"], r["date"]), []).append({name: r[name] for name in (
+                "flight_number", "departure_time", "arrival_time", "departure_utc", "duration",
+                "gowild_fare", "standard_fare", "seats")})
+        routes, after, more = [], 0, True
+        while more:
+            piece = self.cache.changes_since(after, 2000)
+            routes += [r for r in piece["routes"] if r["date"] >= today]
+            after, more = piece["cursor"], piece["more"]
+        for r in routes:
+            r["direct"] = listed.get((r["origin"], r["destination"], r["date"]), [])
+        out = {
+            "routes": routes,
+            "attempts": [list(r) for r in conn.execute(
+                "SELECT origin, destination, date, attempted_at, status, flights FROM scan_attempts "
+                "WHERE attempted_at IS NOT NULL AND date >= ? ORDER BY origin, destination, date", (today,))],
+            "known": [list(r) for r in conn.execute(
+                "SELECT origin, destination, seen_at, looked_at, misses FROM direct_routes "
+                "ORDER BY origin, destination")],
+            "stats": [list(r) for r in conn.execute(
+                "SELECT origin, destination, scans, hits, last_hit_at FROM route_stats ORDER BY origin, destination")],
+            "pause": {"until": self._meta_get("pause_until"), "kind": self._meta_get("trouble_kind"),
+                      "streak": self._meta_get("trouble_streak", 0), "at": self._meta_get("pause_at")},
+            "limit_last": self._meta_get("limit_last"),
+        }
+        if everything:
+            to: dict = {}
+            for r in conn.execute("SELECT origin, destination FROM markets ORDER BY origin, destination"):
+                to.setdefault(r["origin"], []).append(r["destination"])
+            out.update({
+                "settings": self.settings(),
+                "markets": {"at": self._meta_get("markets_at"), "to": to},
+                "lookups": [list(r) for r in conn.execute(
+                    "SELECT day, origin, lookups FROM usage_daily WHERE day >= ? ORDER BY day, origin",
+                    (self.day(-6),))],
+                "clock": self._clock_offset(),
+            })
+        return out
+
+    def take_handover(self, data, everything: bool = False) -> dict:
+        """Take in what another copy of this server knows. For each route and day the newer
+        check wins, whichever side made it, so nothing is lost and nothing goes backwards.
+        With `everything` (a backup copying home) the settings, the route list and any pause
+        are followed as they are at home. All of it is checked like anything from outside."""
+        data = data if isinstance(data, dict) else {}
+        conn, now = self._conn(), self.now()
+        latest = now + timedelta(minutes=5)      # a clock that runs ahead must not win for good
+        oldest = self.day(-1)
+
+        def when(value):
+            at = parse_iso(value) if isinstance(value, str) and len(value) <= 40 else None
+            return at if at is not None and at <= latest else None
+
+        def rows(name, width):
+            found = data.get(name)
+            return [r for r in (found if isinstance(found, list) else [])[:20000]
+                    if isinstance(r, list) and len(r) == width and is_code(r[0]) and is_code(r[1])]
+
+        def count(value, most=1_000_000):
+            n = _number(value, 0, most)
+            return 0 if n is None else int(n)
+
+        with self._lock:
+            # The flights, with every nonstop the page listed.
+            have = {(r["origin"], r["destination"], r["date"]): parse_iso(r["scanned_at"]) for r in conn.execute(
+                "SELECT origin, destination, date, scanned_at FROM scan_log")}
+            newer, listed = [], []
+            found = data.get("routes")
+            for item in (found if isinstance(found, list) else [])[:20000]:
+                clean = self._clean_routes([item])
+                if not clean or clean[0]["date"] < oldest:
+                    continue
+                key = (clean[0]["origin"], clean[0]["destination"], clean[0]["date"])
+                at, mine = when(clean[0]["scanned_at"]), have.get(key)
+                if at is None or (mine is not None and mine >= at):
+                    continue
+                newer.append(clean[0])
+                listed.append((iso(at), *key, item.get("direct")))
+            if newer:
+                self.cache.apply_changes(newer)  # through the cache's own connection, so before any write here
+            for at_text, origin, dest, date, direct in listed:
+                self._keep_direct(conn, at_text, origin, dest, date, {"direct": direct})
+
+            # When each route was last tried.
+            tried = {(r["origin"], r["destination"], r["date"]): parse_iso(r["attempted_at"]) for r in conn.execute(
+                "SELECT origin, destination, date, attempted_at FROM scan_attempts")}
+            attempts = 0
+            for origin, dest, date, attempted_at, status, flights in rows("attempts", 6):
+                at = when(attempted_at)
+                if at is None or not is_day(date) or date < oldest:
+                    continue
+                mine = tried.get((origin, dest, date))
+                if mine is not None and mine >= at:
+                    continue
+                attempts += 1
+                conn.execute(
+                    "INSERT INTO scan_attempts (origin, destination, date, attempted_at, status, flights) "
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(origin, destination, date) DO UPDATE SET "
+                    "attempted_at = excluded.attempted_at, status = excluded.status, flights = excluded.flights",
+                    (origin, dest, date, iso(at), str(status or "")[:20], count(flights, 10_000)))
+
+            # Which routes fly nonstop.
+            known = self._direct_rows()
+            for origin, dest, seen_at, looked_at, misses in rows("known", 5):
+                seen, looked = when(seen_at), when(looked_at)
+                theirs = max((t for t in (seen, looked) if t is not None), default=None)
+                if theirs is None:
+                    continue
+                r = known.get((origin, dest))
+                my_seen, my_looked = (parse_iso(r["seen_at"]), parse_iso(r["looked_at"])) if r else (None, None)
+                mine = max((t for t in (my_seen, my_looked) if t is not None), default=None)
+                if mine is not None and mine >= theirs:
+                    continue
+                later = lambda a, b: max((t for t in (a, b) if t is not None), default=None)
+                seen, looked = later(seen, my_seen), later(looked, my_looked)
+                conn.execute(
+                    "INSERT OR REPLACE INTO direct_routes (origin, destination, seen_at, looked_at, misses) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (origin, dest, iso(seen) if seen else None, iso(looked) if looked else None, count(misses, 1000)))
+
+            # How often each route has had a seat.
+            stats = {(r["origin"], r["destination"]): (r["scans"], r["hits"]) for r in conn.execute(
+                "SELECT origin, destination, scans, hits FROM route_stats")}
+            for origin, dest, scans, hits, last_hit_at in rows("stats", 5):
+                scans, hits, last = count(scans), count(hits), when(last_hit_at)
+                if hits > scans or (scans, hits) <= stats.get((origin, dest), (0, 0)):
+                    continue
+                conn.execute(
+                    "INSERT INTO route_stats (origin, destination, scans, hits, last_hit_at) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(origin, destination) DO UPDATE SET scans = MAX(scans, excluded.scans), "
+                    "hits = MAX(hits, excluded.hits), last_hit_at = COALESCE(excluded.last_hit_at, last_hit_at)",
+                    (origin, dest, scans, hits, iso(last) if last else None))
+
+            # A pause, or the end of one: the newest decision counts, wherever it was made.
+            pause = data.get("pause") if isinstance(data.get("pause"), dict) else {}
+            decided, mine = when(pause.get("at")), parse_iso(self._meta_get("pause_at"))
+            if (decided is not None and (mine is None or decided > mine)) or (everything and mine is None and pause):
+                until = parse_iso(pause.get("until")) if isinstance(pause.get("until"), str) else None
+                if until is not None and until > now + timedelta(days=1):
+                    until = None
+                self._meta_set("pause_until", iso(until) if until else None, commit=False)
+                self._meta_set("trouble_kind", "blocked" if pause.get("kind") == "blocked" else "errors", commit=False)
+                self._meta_set("trouble_streak", count(pause.get("streak"), 1000), commit=False)
+                if decided is not None:
+                    self._meta_set("pause_at", iso(decided), commit=False)
+
+            # The hourly limit counts on from the last search, wherever that was made.
+            last, mine = when(data.get("limit_last")), parse_iso(self._meta_get("limit_last"))
+            if last is not None and (mine is None or last > mine):
+                self._meta_set("limit_last", iso(last), commit=False)
+            conn.commit()
+        if everything:
+            self._follow_home(data)
+        self._memo.clear()
+        return {"routes": len(newer), "attempts": attempts}
+
+    def _follow_home(self, data: dict):
+        """Backup: take over home's settings, route list, look-up counts and clock."""
+        self._take_clock(data.get("clock"))
+        theirs, current = data.get("settings"), self.settings()
+        for key, value in (theirs if isinstance(theirs, dict) else {}).items():
+            if key in SETTING_SPECS and value != current[key]:
+                try:
+                    self.update_settings({key: value})
+                except ValueError:
+                    pass                         # a value this version does not know: keep what it has
+        markets = data.get("markets")
+        if isinstance(markets, dict) and isinstance(markets.get("to"), dict):
+            at = markets.get("at")
+            if isinstance(at, str) and parse_iso(at) and at != self._meta_get("markets_at"):
+                try:
+                    self.set_markets([{"fromStation": origin, "toStations": to}
+                                      for origin, to in markets["to"].items() if isinstance(to, list)])
+                    self._meta_set("markets_at", at)
+                except ValueError:
+                    pass
+        lookups = data.get("lookups")
+        if isinstance(lookups, list):
+            clean = sorted({(r[0], r[1]): (r[0], r[1], r[2]) for r in lookups[:2000]
+                            if isinstance(r, list) and len(r) == 3 and is_day(r[0])
+                            and r[1] in _APP_RANK and is_count(r[2])}.values())
+            conn, first = self._conn(), self.day(-6)
+            mine = [tuple(r) for r in conn.execute(
+                "SELECT day, origin, lookups FROM usage_daily WHERE day >= ? ORDER BY day, origin", (first,))]
+            if clean != mine:
+                conn.execute("DELETE FROM usage_daily")
+                conn.executemany("INSERT INTO usage_daily (day, origin, lookups) VALUES (?, ?, ?)", clean)
+                conn.commit()
+
+    def standby_sync(self, name: str, place: int, body) -> dict:
+        """Home: a backup checks in. It hands over anything it found while it was covering,
+        and gets a fresh copy of what it needs to carry on from here. The copy is left out
+        when the one it has (`have`) is still right."""
+        body = body if isinstance(body, dict) else {}
+        took = self.take_handover(body["found"]) if isinstance(body.get("found"), dict) else None
+        now = self.now()
+        state = body.get("state") if isinstance(body.get("state"), dict) else {}
+        cover = state.get("cover") if isinstance(state.get("cover"), dict) else {}
+        start, end = parse_iso(cover.get("from")) if isinstance(cover.get("from"), str) else None, None
+        if start is not None and isinstance(cover.get("to"), str):
+            end = parse_iso(cover["to"])
+        n = _number(cover.get("searches"), 0, 1_000_000)
+        clean = None if start is None else {
+            "from": iso(start), "to": iso(end) if end else None, "searches": int(n or 0)}
+        known = self._meta_get("standbys") or {}
+        before = (known.get(name) or {}).get("cover") or {}
+        # The list of backups is public, so the names in it are plain. What the machine calls
+        # itself is told here only.
+        label = state.get("label") if config.is_standby_name(state.get("label")) else name
+        known[name] = {"label": label, "place": place, "at": iso(now), "feeding": state.get("feeding") is True,
+                       "searching": state.get("searching") is True, "cover": clean,
+                       "browser": state.get("browser") if isinstance(state.get("browser"), bool) else None}
+        self._meta_set("standbys", known)
+        if clean and clean["to"] and (before.get("from"), before.get("to")) != (clean["from"], clean["to"]):
+            local = lambda t: (t + timedelta(minutes=self._clock_offset())).strftime("%b %d %I:%M %p").replace(" 0", " ")
+            self.log("backup", f"{label} covered from {local(start)} to {local(end)}: {clean['searches']} "
+                               f"{'search' if clean['searches'] == 1 else 'searches'}")
+        seen = parse_iso((self._meta_get("worker_seen") or {}).get("at"))
+        copy = self.handover()
+        digest = hashlib.sha256(json.dumps(copy, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+        out = {"digest": digest, "took": took,
+               "scanner_quiet_minutes": None if seen is None else max(0, int((now - seen).total_seconds() // 60))}
+        if body.get("have") != digest:
+            out["copy"] = copy
+        return out
+
+    def standby_view(self) -> list[dict]:
+        """Home: the backups in line, and what each said when it last checked in."""
+        known, now, out = self._meta_get("standbys") or {}, self.now(), []
+        for place, (name, _) in enumerate(config.standbys(), 1):
+            seen = known.get(name) or {}
+            at = parse_iso(seen.get("at"))
+            out.append({"name": seen.get("label") or name, "place": place,
+                        "seconds_ago": None if at is None else max(0, int((now - at).total_seconds())),
+                        "feeding": bool(seen.get("feeding")), "searching": bool(seen.get("searching")),
+                        "browser": seen.get("browser"), "cover": seen.get("cover"),
+                        "quiet_minutes": STANDBY_QUIET_MINUTES})
+        return out
+
 
 class AuthError(Exception):
     """Something the person signing in should be told."""
