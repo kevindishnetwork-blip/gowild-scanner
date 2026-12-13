@@ -34,6 +34,22 @@ APP_CITIES = [
     "SMF", "SNA", "STL",
 ]
 _APP_RANK = {code: i for i, code in enumerate(APP_CITIES)}
+# The same cities by name, as the app lists them.
+CITY_NAMES = {
+    "DEN": "Denver", "LAX": "Los Angeles", "LAS": "Las Vegas", "MCO": "Orlando", "ATL": "Atlanta",
+    "PHX": "Phoenix", "MIA": "Miami", "DFW": "Dallas/Fort Worth", "ORD": "Chicago O'Hare",
+    "IAH": "Houston", "SFO": "San Francisco", "SEA": "Seattle", "EWR": "Newark", "BOS": "Boston",
+    "DCA": "Washington Reagan", "TPA": "Tampa", "ABQ": "Albuquerque", "ALB": "Albany",
+    "ANC": "Anchorage", "AUA": "Aruba", "AUS": "Austin", "BDL": "Hartford", "BNA": "Nashville",
+    "BOI": "Boise", "BUF": "Buffalo", "BWI": "Baltimore", "CHS": "Charleston", "CLE": "Cleveland",
+    "CLT": "Charlotte", "CMH": "Columbus", "CUN": "Cancun", "CVG": "Cincinnati", "DTW": "Detroit",
+    "FLL": "Fort Lauderdale", "IND": "Indianapolis", "JAX": "Jacksonville", "MCI": "Kansas City",
+    "MKE": "Milwaukee", "MSP": "Minneapolis", "MSY": "New Orleans", "OAK": "Oakland",
+    "ONT": "Ontario", "PBI": "West Palm Beach", "PDX": "Portland", "PHL": "Philadelphia",
+    "PIT": "Pittsburgh", "RDU": "Raleigh", "RSW": "Fort Myers", "SAN": "San Diego",
+    "SAV": "Savannah", "SJU": "San Juan", "SLC": "Salt Lake City", "SMF": "Sacramento",
+    "SNA": "Orange County", "STL": "St. Louis",
+}
 
 EVENT_KINDS = ("prompt_shown", "donate_click", "prompt_later", "already_donated")
 
@@ -653,9 +669,10 @@ class BackOffice:
 
     def scorecard(self) -> dict:
         """The score card: for today and tomorrow, how many of the nonstop flights checked
-        lately and still to leave have a GoWild seat the app shows. `examples` are real fares
-        on file to show beside it. A public copy has no list of every nonstop flight, so its
-        counts are the ones the private server last sent."""
+        lately and still to leave have a GoWild seat the app shows, in all and for each
+        departure city. `examples` are real fares on file to show beside it, and `last_check`
+        is when a search last worked. A public copy has no list of every nonstop flight, so
+        its counts are the ones the private server last sent."""
         s, now, conn = self.settings(), self.now(), self._conn()
         stamp = int(now.timestamp() // 20)      # worked out at most every 20 seconds
         memo = self._memo.get("scorecard")
@@ -671,24 +688,35 @@ class BackOffice:
             at = parse_iso(sent.get("at"))
             ok = at is not None and now - at <= timedelta(minutes=s["max_age_minutes"])
             by_date = {d["date"]: d for d in sent.get("days") or []} if ok else {}
-            days = [by_date.get(date) or {"date": date, "flights": 0, "seats": 0, "routes": 0} for date in dates]
+            days = [dict(by_date.get(date) or {"date": date, "flights": 0, "seats": 0, "routes": 0})
+                    for date in dates]
             checked = sent.get("checked_at") if any(d["flights"] for d in days) else None
         else:
             days, checked = [], None
             for date in dates:
                 flights = seats = 0
-                routes = set()
+                routes, cities = set(), {}
                 for r in conn.execute(
                         "SELECT origin, destination, departure_utc, gowild_fare, seen_at FROM direct_flights "
                         "WHERE date = ? AND seen_at >= ?", (date, fresh)):
                     leaves = parse_iso(r["departure_utc"])
                     if leaves is not None and leaves <= now:
                         continue    # already gone
+                    seat = int(r["gowild_fare"] is not None and (cap is None or r["gowild_fare"] <= cap))
                     flights += 1
+                    seats += seat
                     routes.add((r["origin"], r["destination"]))
-                    seats += r["gowild_fare"] is not None and (cap is None or r["gowild_fare"] <= cap)
+                    city = cities.setdefault(r["origin"], [0, 0])
+                    city[0] += 1
+                    city[1] += seat
                     checked = max(checked or "", r["seen_at"])
-                days.append({"date": date, "flights": flights, "seats": seats, "routes": len(routes)})
+                days.append({"date": date, "flights": flights, "seats": seats, "routes": len(routes),
+                             "cities": [{"origin": o, "flights": f, "seats": n} for o, (f, n) in cities.items()]})
+        for day in days:    # each departure city by name, the ones with the most seats first
+            day["cities"] = sorted(
+                ({"origin": c["origin"], "name": CITY_NAMES.get(c["origin"], c["origin"]),
+                  "flights": c["flights"], "seats": c["seats"]} for c in day.get("cities") or []),
+                key=lambda c: (-c["seats"], -c["flights"], _APP_RANK.get(c["origin"], 999), c["origin"]))
         # Real fares to show: the nonstop flights in the app now that save the most, one a route.
         examples, seen = [], set()
         for r in conn.execute(
@@ -704,8 +732,9 @@ class BackOffice:
                              "gowild_fare": r["gowild_fare"], "standard_fare": r["standard_fare"]})
             if len(examples) >= SCORE_EXAMPLES:
                 break
+        last = conn.execute("SELECT MAX(scanned_at) FROM scan_log").fetchone()[0]
         out = {"days": days, "fare": None if cap is None else int(cap), "checked_at": checked,
-               "min_flights": SCORE_MIN_FLIGHTS, "examples": examples, "at": iso(now)}
+               "min_flights": SCORE_MIN_FLIGHTS, "examples": examples, "last_check": last, "at": iso(now)}
         self._memo["scorecard"] = (stamp, out)
         return out
 
@@ -721,8 +750,15 @@ class BackOffice:
             counts = [_number(day.get(name), 0, 1_000_000) for name in ("flights", "seats", "routes")]
             if None in counts or counts[1] > counts[0]:
                 return None
+            cities = []
+            for city in (day.get("cities") if isinstance(day.get("cities"), list) else [])[:80]:
+                if not (isinstance(city, dict) and is_code(city.get("origin"))):
+                    continue
+                flights, seats = _number(city.get("flights"), 1, 1_000_000), _number(city.get("seats"), 0, 1_000_000)
+                if flights is not None and seats is not None and seats <= flights:
+                    cities.append({"origin": city["origin"], "flights": int(flights), "seats": int(seats)})
             days.append({"date": day["date"], "flights": int(counts[0]), "seats": int(counts[1]),
-                         "routes": int(counts[2])})
+                         "routes": int(counts[2]), "cities": cities})
         checked = score.get("checked_at")
         return {"days": days,
                 "checked_at": checked if isinstance(checked, str) and len(checked) <= 40 and parse_iso(checked) else None}

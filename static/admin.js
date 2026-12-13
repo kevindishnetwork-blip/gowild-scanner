@@ -455,11 +455,16 @@
     function scoreCard(score, maxAge) {
         if (!score || !(score.days || []).length) return null;
         const what = score.fare ? 'available for $' + score.fare : 'with a GoWild seat';
+        const most = (d) => (d.cities || []).filter(c => c.seats > 0).slice(0, 6)
+            .map(c => (c.name || c.origin) + ' ' + n(c.seats) + ' of ' + n(c.flights)).join(', ');
+        const where = score.days.map((d, i) => most(d) ? (i ? 'Tomorrow: ' : 'Today: ') + most(d) + '.' : '')
+            .filter(Boolean).join(' ');
         return card('Score card',
             h('div', { class: 'tiles' }, score.days.map((d, i) =>
                 tile(i ? 'Tomorrow' : 'Today', [n(d.seats), h('small', null, ' of ' + n(d.flights))],
                      d.flights ? 'direct flights ' + what + ', on ' + plural(d.routes, 'route')
                                : 'no direct flights checked yet'))),
+            where ? h('p', { class: 'note' }, 'Most seats by departure city. ' + where) : null,
             h('p', { class: 'note' }, 'Direct flights checked in the last ' + span(maxAge) +
               ' that have not left yet, with or without a GoWild seat. The landing page shows a day once it has at least ' +
               n(score.min_flights) + ' of them.'));

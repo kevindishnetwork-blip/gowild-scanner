@@ -330,8 +330,10 @@
     const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     function formatDate(d) { return `${dayNames[d.getDay()]}, ${monthNames[d.getMonth()]} ${d.getDate()}`; }
 
+    // A link can open the app at a city: /?from=LAS (the landing page's score card does).
+    const startCity = CITIES.find(c => c.code === String(urlParams.get('from') || '').toUpperCase());
     let state = {
-        origin: CITIES[0],
+        origin: startCity || CITIES[0],
         activeTab: 'today',
         flights: [],
         modalOpen: false,

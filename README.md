@@ -140,9 +140,11 @@ and lets you choose a password. Forgot the password? Run `reset-password.bat`.
   score card sets one against the other: "Today 24 of 78 direct flights are available for
   $16". It counts flights checked lately (the same age limit as the app) that have not
   left yet. It is on the landing page, which shows a day once at least 10 nonstop flights
-  are checked for it, and on the Scanner page. The landing page's table of real fares is
-  filled from the flights in the app. The public copy is sent the counts, not the list;
-  `/api/scorecard` returns what the page shows.
+  are checked for it, and on the Scanner page. Under it the landing page lists where the
+  seats are: the departure cities with the most, each a link that opens the app at that
+  city (`/?from=LAS`). The landing page's table of real fares is filled from the flights in
+  the app, and its badge says how long ago a search last worked. The public copy is sent
+  the counts, not the list; `/api/scorecard` returns what the page shows.
 - **Pace**: without a limit, popular routes are checked every 5 minutes. When someone looks up a city in
   the app, that city's other routes go to the front of the line and are checked again
   every 30 to 60 minutes for the next hour. Everything else is checked in the background,

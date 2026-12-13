@@ -74,6 +74,7 @@ body {
   margin-bottom: 20px;
 }
 .hero-badge .dot { width: 8px; height: 8px; background: var(--green); border-radius: 50%; animation: pulse 2s infinite; }
+.hero-badge.idle .dot { animation: none; opacity: 0.5; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
 .hero h1 {
@@ -141,6 +142,21 @@ body {
 }
 .score-bar span { display: block; height: 100%; background: var(--green); border-radius: 3px; }
 .score-note { margin-top: 14px; font-size: 12px; color: var(--text-light); }
+.score-cities { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); text-align: left; }
+.score-cities h3 { font-size: 13px; font-weight: 700; color: var(--text-mid); margin-bottom: 4px; }
+.score-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.score-table th {
+  font-size: 12px; font-weight: 600; color: var(--text-light);
+  text-align: right; padding: 4px 0 4px 12px;
+}
+.score-table td {
+  padding: 8px 0 8px 12px; text-align: right; white-space: nowrap;
+  border-top: 1px solid var(--green-light); color: var(--text-mid);
+}
+.score-table th:first-child, .score-table td:first-child { text-align: left; padding-left: 0; white-space: normal; }
+.score-table td b { color: var(--text); }
+.score-table a { color: var(--green); font-weight: 600; text-decoration: none; }
+.score-table a:hover { text-decoration: underline; }
 
 /* ── PHONE MOCKUP ── */
 .phone-wrap {
@@ -483,9 +499,9 @@ body {
 
 <!-- HERO -->
 <section class="hero">
-  <div class="hero-badge"><span class="dot"></span> Scanning live right now</div>
+  <div class="hero-badge idle" id="hero-badge"><span class="dot"></span> <span id="hero-badge-text">Flights for today and tomorrow</span></div>
   <h1>Find <span class="price">$16 GoWild</span> flights before they're gone</h1>
-  <p>Our scanner fleet checks every Frontier Airlines route around the clock. Get alerted the moment a GoWild fare drops.</p>
+  <p>Our scanner checks Frontier's nonstop routes through the day and shows you the flights that have a $16 GoWild seat, today and tomorrow.</p>
   <a href="/" class="hero-cta">
     Open the App — Free
   </a>
@@ -498,6 +514,13 @@ body {
     <div class="score-label">Score card</div>
     <div class="score-days" id="score-days"></div>
     <div class="score-note" id="score-note"></div>
+    <div class="score-cities" id="score-cities" hidden>
+      <h3>Where the seats are</h3>
+      <table class="score-table">
+        <thead><tr id="score-cities-head"><th>Leaving from</th></tr></thead>
+        <tbody id="score-cities-body"></tbody>
+      </table>
+    </div>
   </div>
 </section>
 
@@ -569,14 +592,14 @@ body {
       <div class="step-num">1</div>
       <div class="step-content">
         <h3>Pick your departure city</h3>
-        <p>Choose from 40+ Frontier hubs across the US, including Denver, Phoenix, Las Vegas, Orlando, and Atlanta.</p>
+        <p>Choose from 50+ Frontier departure cities, including Denver, Phoenix, Las Vegas, Orlando, and Atlanta.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-content">
-        <h3>See live GoWild fares</h3>
-        <p>Our distributed scanner fleet checks Frontier's booking system every 10 minutes, finding GoWild-eligible flights the moment they appear.</p>
+        <h3>See the $16 GoWild seats</h3>
+        <p>Our scanner checks Frontier's booking site through the day, the most popular routes most often. Every flight shows when it was last checked.</p>
       </div>
     </div>
     <div class="step">
@@ -598,22 +621,22 @@ body {
       <div class="feature-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
       </div>
-      <h3>Real-time scanning</h3>
-      <p>Flights update every 10 minutes from distributed scanners across the country.</p>
+      <h3>Checked through the day</h3>
+      <p>Routes are checked in turn all day, the most popular ones most often, and every flight shows when we last looked.</p>
     </div>
     <div class="feature">
       <div class="feature-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
       </div>
-      <h3>40+ airports</h3>
-      <p>All major Frontier hubs covered. DEN, PHX, LAS, MCO, ATL, DFW, and more.</p>
+      <h3>50+ departure cities</h3>
+      <p>Frontier's biggest cities are covered: DEN, PHX, LAS, MCO, ATL, DFW, and more.</p>
     </div>
     <div class="feature">
       <div class="feature-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
       </div>
-      <h3>See the savings</h3>
-      <p>Compare GoWild fares against standard economy so you know exactly how much you're saving.</p>
+      <h3>Only the $16 flights</h3>
+      <p>We show nonstop flights with a GoWild seat for $16 or less, so you don't dig through layover trips that cost two or three times as much.</p>
     </div>
     <div class="feature">
       <div class="feature-icon">
@@ -649,7 +672,7 @@ body {
     <div class="price-amount">$0</div>
     <div class="price-period">Free to use — kept running by donations</div>
     <ul>
-      <li>Real-time GoWild fare scanning</li>
+      <li>GoWild seats checked through the day</li>
       <li>50+ Frontier departure cities</li>
       <li>Today and tomorrow flights</li>
       <li>Direct booking links to Frontier</li>
@@ -674,7 +697,7 @@ body {
   </div>
   <div class="faq-item">
     <div class="faq-q">How often are flights updated?</div>
-    <div class="faq-a">The most popular routes are checked every few minutes, and every other route in turn through the day. Each scan pulls live data from Frontier's booking system, and every flight in the app shows when it was last checked.</div>
+    <div class="faq-a">Routes are checked in turn through the day, the most popular ones most often. Each check reads Frontier's own booking site, and every flight in the app shows when it was last checked. For anything newer, look on Frontier's site.</div>
   </div>
   <div class="faq-item">
     <div class="faq-q">Is it really free?</div>
@@ -689,7 +712,7 @@ body {
 <!-- FOOTER CTA -->
 <div class="footer-cta">
   <h2>Stop refreshing Frontier's website</h2>
-  <p>Let our scanners do the work. Find GoWild flights in seconds.</p>
+  <p>Let our scanner do the work. Find GoWild flights in seconds.</p>
   <a href="/" class="footer-cta-btn">Open the App — Free</a>
 </div>
 
@@ -717,6 +740,14 @@ fetch('/api/scorecard').then(r => r.ok ? r.json() : null).then(card => {
     if (text != null) node.textContent = text;
     return node;
   };
+  // The badge says how long ago the scanner last got an answer, when that is known and recent.
+  const last = card.last_check ? new Date(card.last_check) : null;
+  const mins = last && !isNaN(last) ? Math.floor((Date.now() - last) / 60000) : null;
+  if (mins !== null && mins >= 0 && mins <= 90) {
+    document.getElementById('hero-badge-text').textContent =
+      mins < 2 ? 'Last checked just now' : 'Last checked ' + mins + ' min ago';
+    document.getElementById('hero-badge').classList.remove('idle');
+  }
   const least = Number(card.min_flights) || 10;
   const what = card.fare ? 'direct flights are available for $' + card.fare : 'direct flights have a GoWild seat';
   const days = (card.days || []).map((d, i) => ({ ...d, name: ['Today', 'Tomorrow'][i] }))
@@ -739,6 +770,36 @@ fetch('/api/scorecard').then(r => r.ok ? r.json() : null).then(card => {
       'Direct flights we checked that have not left yet' +
       (when && !isNaN(when) ? ', as of ' + when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '') +
       '. Seats come and go.';
+    // Where the seats are: the departure cities with the most seats on the days shown.
+    // Each city opens the app there.
+    const byCity = new Map();
+    days.forEach((d, i) => (d.cities || []).forEach(c => {
+      if (!/^[A-Z]{3}$/.test(c.origin) || !(c.flights > 0) || !(c.seats >= 0) || c.seats > c.flights) return;
+      const row = byCity.get(c.origin) || { code: c.origin, name: c.name || c.origin, seats: 0, cells: [] };
+      row.cells[i] = c;
+      row.seats += c.seats;
+      byCity.set(c.origin, row);
+    }));
+    const top = [...byCity.values()].filter(r => r.seats > 0).sort((a, b) => b.seats - a.seats).slice(0, 8);
+    if (top.length) {
+      const head = document.getElementById('score-cities-head');
+      days.forEach(d => head.appendChild(el('th', null, d.name)));
+      const rows = document.getElementById('score-cities-body');
+      for (const r of top) {
+        const tr = el('tr'), city = el('td'), open = el('a', null, r.name);
+        open.href = '/?from=' + r.code;
+        city.appendChild(open);
+        tr.appendChild(city);
+        days.forEach((d, i) => {
+          const c = r.cells[i], td = el('td');
+          if (c) td.append(el('b', null, String(c.seats)), ' of ' + c.flights);
+          else td.textContent = '\u2013';
+          tr.appendChild(td);
+        });
+        rows.appendChild(tr);
+      }
+      document.getElementById('score-cities').hidden = false;
+    }
     document.getElementById('score').hidden = false;
   }
   const dollars = v => '$' + (Number(v) < 100 ? Number(v).toFixed(2) : Math.round(v));

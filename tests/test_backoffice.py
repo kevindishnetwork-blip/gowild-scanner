@@ -1317,9 +1317,31 @@ class ScoreCardTests(PublicCopyCase):
         self.search("DEN", "LAS", [self.listed("F9 1", 15.41), self.listed("F9 2"), self.listed("F9 3", 15.41)])
         self.search("DEN", "LAX", [self.listed("F9 4"), self.listed("F9 5")])
         card = self.home.scorecard()
-        self.assertEqual(card["days"], [{"date": "2026-12-13", "flights": 5, "seats": 2, "routes": 2},
-                                        {"date": "2026-12-14", "flights": 0, "seats": 0, "routes": 0}])
+        self.assertEqual([(d["date"], d["flights"], d["seats"], d["routes"]) for d in card["days"]],
+                         [("2026-12-13", 5, 2, 2), ("2026-12-14", 0, 0, 0)])
         self.assertEqual((card["fare"], card["min_flights"], card["checked_at"]), (16, 10, iso(self.clock)))
+
+    def test_it_counts_the_seats_for_each_departure_city(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41), self.listed("F9 2")])
+        self.search("DEN", "LAX", [self.listed("F9 3", 15.41)])
+        self.search("LAS", "DEN", [self.listed("F9 4"), self.listed("F9 5")])
+        self.search("MCO", "ATL", [self.listed("F9 6", 15.41)])
+        self.search("ZZZ", "DEN", [self.listed("F9 7", 15.41), self.listed("F9 8", 15.41), self.listed("F9 9", 15.41)])
+        cities = [{"origin": "ZZZ", "name": "ZZZ", "flights": 3, "seats": 3},        # most seats first
+                  {"origin": "DEN", "name": "Denver", "flights": 3, "seats": 2},
+                  {"origin": "MCO", "name": "Orlando", "flights": 1, "seats": 1},
+                  {"origin": "LAS", "name": "Las Vegas", "flights": 2, "seats": 0}]
+        self.assertEqual(self.today()["cities"], cities)
+        self.assertEqual(self.home.scorecard()["days"][1]["cities"], [])
+        self.carrier.round_trip()
+        self.assertEqual(self.today(self.public)["cities"], cities)               # the public copy has them too
+
+    def test_it_says_when_a_search_last_worked(self):
+        self.assertIsNone(self.home.scorecard()["last_check"])
+        self.search("DEN", "LAS", [])
+        self.assertIsNotNone(parse_iso(self.home.scorecard()["last_check"]))
+        self.carrier.round_trip()
+        self.assertEqual(self.public.scorecard()["last_check"], self.home.scorecard()["last_check"])
 
     def test_a_seat_over_the_fare_shown_does_not_count(self):
         self.search("DEN", "CUN", [self.listed("F9 1", 89.50), self.listed("F9 2", 15.41)])
@@ -1370,7 +1392,8 @@ class ScoreCardTests(PublicCopyCase):
         self.search("DEN", "LAS", [self.listed("F9 1", 15.41, standard=180.0), self.listed("F9 2")])
         self.carrier.round_trip()
         card = self.public.scorecard()
-        self.assertEqual(card["days"][0], {"date": "2026-12-13", "flights": 2, "seats": 1, "routes": 1})
+        self.assertEqual(card["days"][0], {"date": "2026-12-13", "flights": 2, "seats": 1, "routes": 1, "cities": [
+            {"origin": "DEN", "name": "Denver", "flights": 2, "seats": 1}]})
         self.assertEqual(card["checked_at"], iso(self.clock))
         self.assertEqual([(e["origin"], e["destination"]) for e in card["examples"]], [("DEN", "LAS")])
         self.assertEqual(self.public._conn().execute("SELECT COUNT(*) FROM direct_flights").fetchone()[0], 0)
@@ -1392,8 +1415,16 @@ class ScoreCardTests(PublicCopyCase):
 
     def test_the_public_copy_takes_only_a_well_formed_score(self):
         clean = BackOffice._clean_score
-        good = {"days": [{"date": "2026-12-13", "flights": 78, "seats": 24, "routes": 30}], "checked_at": iso(self.clock)}
+        good = {"days": [{"date": "2026-12-13", "flights": 78, "seats": 24, "routes": 30,
+                          "cities": [{"origin": "DEN", "flights": 21, "seats": 9}]}], "checked_at": iso(self.clock)}
         self.assertEqual(clean({**good, "extra": "x"}), good)
+        day = good["days"][0]
+        junk = ["x", {"origin": "denver", "flights": 3, "seats": 1}, {"origin": "LAS", "flights": 2, "seats": 5},
+                {"origin": "MCO", "flights": 0, "seats": 0}, {"origin": "ATL", "flights": "4", "seats": 1},
+                {"origin": "PHX", "flights": 4, "seats": 1, "name": "<b>Phoenix</b>"}]
+        self.assertEqual(clean({"days": [{**day, "cities": junk}]})["days"][0]["cities"],
+                         [{"origin": "PHX", "flights": 4, "seats": 1}])          # only the well-formed one, no name
+        self.assertEqual(clean({"days": [{k: v for k, v in day.items() if k != "cities"}]})["days"][0]["cities"], [])
         for bad in (None, {}, {"days": "x"}, {"days": [{"date": "soon", "flights": 1, "seats": 0, "routes": 1}]},
                     {"days": [{"date": "2026-12-13", "flights": 5, "seats": 9, "routes": 1}]},
                     {"days": [{"date": "2026-12-13", "flights": "5", "seats": 1, "routes": 1}]},
