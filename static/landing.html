@@ -110,6 +110,38 @@ body {
   font-size: 13px; color: var(--text-light);
 }
 
+/* ── SCORE CARD ── */
+.score {
+  max-width: 560px; margin: 0 auto 36px; padding: 0 20px;
+  text-align: center;
+}
+.score-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 20px 16px;
+}
+.score-label {
+  font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--green); margin-bottom: 14px;
+}
+.score-days { display: flex; gap: 24px; justify-content: center; flex-wrap: wrap; }
+.score-day { flex: 1 1 180px; max-width: 240px; }
+.score-when { font-size: 13px; font-weight: 600; color: var(--text-mid); }
+.score-big {
+  font-family: 'DM Sans', sans-serif; font-weight: 700; color: var(--text);
+  font-size: 40px; line-height: 1.15; letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.score-big small { font-size: 20px; font-weight: 600; color: var(--text-mid); letter-spacing: 0; }
+.score-what { font-size: 14px; color: var(--text-mid); }
+.score-bar {
+  height: 6px; border-radius: 3px; background: var(--green-light);
+  margin: 10px auto 0; overflow: hidden;
+}
+.score-bar span { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+.score-note { margin-top: 14px; font-size: 12px; color: var(--text-light); }
+
 /* ── PHONE MOCKUP ── */
 .phone-wrap {
   max-width: 320px; margin: 40px auto 0;
@@ -460,6 +492,15 @@ body {
   <div class="hero-sub">Free to use. No account. No ads.</div>
 </section>
 
+<!-- SCORE CARD: filled in from what the scanner found; stays hidden until enough flights are checked -->
+<section class="score" id="score" aria-label="Score card" hidden>
+  <div class="score-card">
+    <div class="score-label">Score card</div>
+    <div class="score-days" id="score-days"></div>
+    <div class="score-note" id="score-note"></div>
+  </div>
+</section>
+
 <!-- PHONE MOCKUP -->
 <div class="phone-wrap">
   <div class="phone-screen">
@@ -470,7 +511,7 @@ body {
       </div>
       <div class="phone-origin">
         <div class="phone-origin-label">Departing From</div>
-        <div class="phone-origin-city">Phoenix (PHX)</div>
+        <div class="phone-origin-city">Denver (DEN)</div>
       </div>
       <div class="phone-dates">
         <div class="phone-date">Today</div>
@@ -480,25 +521,25 @@ body {
     <div class="phone-flights">
       <div class="phone-flight">
         <div class="phone-flight-top">
-          <span class="phone-flight-dest">Cleveland, OH</span>
-          <span class="phone-flight-price">$30.81</span>
+          <span class="phone-flight-dest">Los Angeles, CA</span>
+          <span class="phone-flight-price">$15.41</span>
         </div>
         <div class="phone-flight-route">
-          <span class="phone-flight-times">12:45 PM</span>
-          <span class="phone-flight-dur">— 16h 13m, 1 Stop —</span>
-          <span class="phone-flight-times">6:58 AM</span>
+          <span class="phone-flight-times">9:12 AM</span>
+          <span class="phone-flight-dur">— 2h 38m, Nonstop —</span>
+          <span class="phone-flight-times">10:50 AM</span>
         </div>
         <div class="phone-flight-btn">Book on Frontier</div>
       </div>
       <div class="phone-flight">
         <div class="phone-flight-top">
-          <span class="phone-flight-dest">Nashville, TN</span>
-          <span class="phone-flight-price">$43.81</span>
+          <span class="phone-flight-dest">Atlanta, GA</span>
+          <span class="phone-flight-price">$15.41</span>
         </div>
         <div class="phone-flight-route">
-          <span class="phone-flight-times">9:50 PM</span>
-          <span class="phone-flight-dur">— 13h 44m, 1 Stop —</span>
-          <span class="phone-flight-times">12:34 PM</span>
+          <span class="phone-flight-times">8:16 PM</span>
+          <span class="phone-flight-dur">— 2h 55m, Nonstop —</span>
+          <span class="phone-flight-times">1:11 AM</span>
         </div>
         <div class="phone-flight-btn">Book on Frontier</div>
       </div>
@@ -513,8 +554,8 @@ body {
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
     </div>
     <div class="savings-text">
-      <h3>Real example: PHX → CLE for $30.81</h3>
-      <p>Standard economy is $236. GoWild saves you $205 per ticket.</p>
+      <h3>Real example: DEN → LAX for $15.41</h3>
+      <p>The standard fare was $137. GoWild saves you $121 per ticket.</p>
     </div>
   </div>
 </div>
@@ -586,19 +627,16 @@ body {
 
 <!-- COMPARE TABLE -->
 <section class="compare">
-  <div class="section-label">Real fares found today</div>
+  <div class="section-label" id="fares-label">Real fares we found</div>
   <h2>GoWild vs. standard fares</h2>
-  <p>These are real fares our scanners found. GoWild pass holders pay a fraction of the regular price.</p>
+  <p>These are real fares our scanner found on nonstop flights. GoWild pass holders pay a fraction of the regular price.</p>
   <table class="compare-table">
     <thead>
       <tr><th>Route</th><th>Standard</th><th>GoWild</th></tr>
     </thead>
-    <tbody>
-      <tr><td>PHX → CLE</td><td class="strike">$236</td><td class="gw">$30.81</td></tr>
-      <tr><td>DFW → BNA</td><td class="strike">$250</td><td class="gw">$15.41</td></tr>
-      <tr><td>PHX → IND</td><td class="strike">$250</td><td class="gw">$43.81</td></tr>
-      <tr><td>SFO → DEN</td><td class="strike">$163</td><td class="gw">$30.81</td></tr>
-      <tr><td>PHX → OAK</td><td class="strike">$163</td><td class="gw">$43.81</td></tr>
+    <tbody id="fares">
+      <tr><td>DEN → ATL</td><td class="strike">$445</td><td class="gw">$15.41</td></tr>
+      <tr><td>DEN → LAX</td><td class="strike">$137</td><td class="gw">$15.41</td></tr>
     </tbody>
   </table>
 </section>
@@ -667,6 +705,56 @@ fetch('/api/config').then(r => r.ok ? r.json() : null).then(c => {
   link.href = c.donate_url;
   document.getElementById('support-amount').textContent = Math.round(Number(c.donate_amount)) || 16;
   link.hidden = false;
+}).catch(() => {});
+
+// The score card and the fares table come from what the scanner found. The card shows a day
+// only once enough nonstop flights have been checked for it; until then it stays hidden.
+fetch('/api/scorecard').then(r => r.ok ? r.json() : null).then(card => {
+  if (!card) return;
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const least = Number(card.min_flights) || 10;
+  const what = card.fare ? 'direct flights are available for $' + card.fare : 'direct flights have a GoWild seat';
+  const days = (card.days || []).map((d, i) => ({ ...d, name: ['Today', 'Tomorrow'][i] }))
+    .filter(d => d.name && d.flights >= least && d.seats >= 0 && d.seats <= d.flights);
+  if (days.length) {
+    const box = document.getElementById('score-days');
+    for (const d of days) {
+      const day = el('div', 'score-day');
+      const big = el('div', 'score-big', String(d.seats));
+      big.appendChild(el('small', null, ' of ' + d.flights));
+      const bar = el('div', 'score-bar');
+      const fill = el('span');
+      fill.style.width = Math.round(100 * d.seats / d.flights) + '%';
+      bar.appendChild(fill);
+      day.append(el('div', 'score-when', d.name), big, el('div', 'score-what', what), bar);
+      box.appendChild(day);
+    }
+    const when = card.checked_at ? new Date(card.checked_at) : null;
+    document.getElementById('score-note').textContent =
+      'Direct flights we checked that have not left yet' +
+      (when && !isNaN(when) ? ', as of ' + when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '') +
+      '. Seats come and go.';
+    document.getElementById('score').hidden = false;
+  }
+  const dollars = v => '$' + (Number(v) < 100 ? Number(v).toFixed(2) : Math.round(v));
+  const fares = (card.examples || []).filter(e => /^[A-Z]{3}$/.test(e.origin) && /^[A-Z]{3}$/.test(e.destination) &&
+                                                  e.standard_fare > e.gowild_fare && e.gowild_fare > 0);
+  if (fares.length) {
+    const body = document.getElementById('fares');
+    body.textContent = '';
+    for (const e of fares) {
+      const row = el('tr');
+      row.append(el('td', null, e.origin + ' \u2192 ' + e.destination), el('td', 'strike', dollars(e.standard_fare)),
+                 el('td', 'gw', dollars(e.gowild_fare)));
+      body.appendChild(row);
+    }
+    document.getElementById('fares-label').textContent = 'Real fares found today';
+  }
 }).catch(() => {});
 
 document.querySelectorAll('.faq-q').forEach(q => {

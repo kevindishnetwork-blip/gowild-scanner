@@ -86,7 +86,18 @@ DIRECT_DAYS = 21           # a route counts as flying nonstop this long after a 
 LEARN_EVERY = 4            # nonstop routes only: one search in this many goes to finding out about a route
 LOOK_AGAIN_DAYS = (3, 6, 12, 24, 30)   # days until another look at a route where no nonstop was found
 
+SCORE_MIN_FLIGHTS = 10     # the score card for a day is shown once this many nonstop flights are checked
+SCORE_EXAMPLES = 5         # real fares it lists beside the score
+
 _ONE_STOP = re.compile(r"^1\s+stop\s+([A-Za-z]{3})$", re.IGNORECASE)
+_FLIGHT_NUMBER = re.compile(r"^[A-Za-z0-9]{2} ?\d{1,5}$")
+
+
+def _number(value, low: float, high: float) -> float | None:
+    """A plain number inside the range, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value) if low <= value <= high else None
 
 
 def flight_legs(origin: str, dest: str, flight: dict) -> list[tuple[str, str]]:
@@ -246,6 +257,14 @@ class BackOffice:
                 origin TEXT NOT NULL, destination TEXT NOT NULL,
                 seen_at TEXT, looked_at TEXT, misses INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (origin, destination));
+            -- Every nonstop flight the last search of a route listed for a day, with or without
+            -- a GoWild seat (gowild_fare is NULL without one). The score card counts these.
+            CREATE TABLE IF NOT EXISTS direct_flights (
+                origin TEXT NOT NULL, destination TEXT NOT NULL, date TEXT NOT NULL,
+                flight_number TEXT NOT NULL, departure_time TEXT, arrival_time TEXT,
+                departure_utc TEXT, duration TEXT, gowild_fare REAL, standard_fare REAL,
+                seats INTEGER, seen_at TEXT NOT NULL,
+                PRIMARY KEY (origin, destination, date, flight_number));
             CREATE TABLE IF NOT EXISTS scan_batches (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, worker TEXT,
                 searches INTEGER, ok INTEGER, blocked INTEGER, errors INTEGER,
@@ -604,6 +623,110 @@ class BackOffice:
                 "ON CONFLICT(origin, destination) DO UPDATE SET "
                 "looked_at = excluded.looked_at, misses = misses + 1", (origin, dest, now))
 
+    def _keep_direct(self, conn, now: str, origin: str, dest: str, date: str, result: dict):
+        """Keep every nonstop flight the page listed for the route that day, with or without
+        a GoWild seat: the score card sets the seats against all of them. An older scanner
+        does not list them, and then what is on file stays as it is."""
+        listed = result.get("direct")
+        if not isinstance(listed, list):
+            return
+        conn.execute("DELETE FROM direct_flights WHERE origin = ? AND destination = ? AND date = ?",
+                     (origin, dest, date))
+        text = lambda value: None if value is None else str(value)[:40]
+        for place, item in enumerate(listed[:60]):
+            if not isinstance(item, dict) or item.get("date") not in (None, "", date):
+                continue    # not a flight, or one for another day
+            number = str(item.get("flight_number") or "").strip()[:12]
+            if not _FLIGHT_NUMBER.match(number):         # "F9 2341"
+                if not item.get("departure_utc"):
+                    continue
+                number = f"? {place + 1}"    # a flight with no number still counts as one flight
+            seats = _number(item.get("seats"), 0, 999)
+            conn.execute(
+                "INSERT OR REPLACE INTO direct_flights (origin, destination, date, flight_number, "
+                "departure_time, arrival_time, departure_utc, duration, gowild_fare, standard_fare, "
+                "seats, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (origin, dest, date, number, text(item.get("departure_time")), text(item.get("arrival_time")),
+                 text(item.get("departure_utc")), text(item.get("duration")),
+                 _number(item.get("gowild_fare"), 0.01, 99999), _number(item.get("standard_fare"), 0, 99999),
+                 None if seats is None else int(seats), now))
+
+    def scorecard(self) -> dict:
+        """The score card: for today and tomorrow, how many of the nonstop flights checked
+        lately and still to leave have a GoWild seat the app shows. `examples` are real fares
+        on file to show beside it. A public copy has no list of every nonstop flight, so its
+        counts are the ones the private server last sent."""
+        s, now, conn = self.settings(), self.now(), self._conn()
+        stamp = int(now.timestamp() // 20)      # worked out at most every 20 seconds
+        memo = self._memo.get("scorecard")
+        if memo and memo[0] == stamp:
+            return memo[1]
+        cap = self.fare_cap(s)
+        fresh = iso(now - timedelta(minutes=s["max_age_minutes"]))
+        dates = (self.day(0), self.day(1))
+        if self.mirror:
+            # The counts as last sent, matched to today and tomorrow by date; none once the
+            # carrier has been away too long to trust them.
+            sent = self._meta_get("mirror_score") or {}
+            at = parse_iso(sent.get("at"))
+            ok = at is not None and now - at <= timedelta(minutes=s["max_age_minutes"])
+            by_date = {d["date"]: d for d in sent.get("days") or []} if ok else {}
+            days = [by_date.get(date) or {"date": date, "flights": 0, "seats": 0, "routes": 0} for date in dates]
+            checked = sent.get("checked_at") if any(d["flights"] for d in days) else None
+        else:
+            days, checked = [], None
+            for date in dates:
+                flights = seats = 0
+                routes = set()
+                for r in conn.execute(
+                        "SELECT origin, destination, departure_utc, gowild_fare, seen_at FROM direct_flights "
+                        "WHERE date = ? AND seen_at >= ?", (date, fresh)):
+                    leaves = parse_iso(r["departure_utc"])
+                    if leaves is not None and leaves <= now:
+                        continue    # already gone
+                    flights += 1
+                    routes.add((r["origin"], r["destination"]))
+                    seats += r["gowild_fare"] is not None and (cap is None or r["gowild_fare"] <= cap)
+                    checked = max(checked or "", r["seen_at"])
+                days.append({"date": date, "flights": flights, "seats": seats, "routes": len(routes)})
+        # Real fares to show: the nonstop flights in the app now that save the most, one a route.
+        examples, seen = [], set()
+        for r in conn.execute(
+                "SELECT origin, destination, date, departure_utc, gowild_fare, standard_fare FROM flights "
+                "WHERE stops = 0 AND scanned_at > ? AND gowild_fare > 0 AND (? IS NULL OR gowild_fare <= ?) "
+                "AND standard_fare > gowild_fare ORDER BY standard_fare - gowild_fare DESC, origin, destination",
+                (fresh, cap, cap)):
+            leaves = parse_iso(r["departure_utc"])
+            if (r["origin"], r["destination"]) in seen or (leaves is not None and leaves <= now):
+                continue
+            seen.add((r["origin"], r["destination"]))
+            examples.append({"origin": r["origin"], "destination": r["destination"], "date": r["date"],
+                             "gowild_fare": r["gowild_fare"], "standard_fare": r["standard_fare"]})
+            if len(examples) >= SCORE_EXAMPLES:
+                break
+        out = {"days": days, "fare": None if cap is None else int(cap), "checked_at": checked,
+               "min_flights": SCORE_MIN_FLIGHTS, "examples": examples, "at": iso(now)}
+        self._memo["scorecard"] = (stamp, out)
+        return out
+
+    @staticmethod
+    def _clean_score(score) -> dict | None:
+        """Public copy: keep only a well-formed score card from what was handed over."""
+        if not isinstance(score, dict) or not isinstance(score.get("days"), list):
+            return None
+        days = []
+        for day in score["days"][:2]:
+            if not (isinstance(day, dict) and is_day(day.get("date"))):
+                return None
+            counts = [_number(day.get(name), 0, 1_000_000) for name in ("flights", "seats", "routes")]
+            if None in counts or counts[1] > counts[0]:
+                return None
+            days.append({"date": day["date"], "flights": int(counts[0]), "seats": int(counts[1]),
+                         "routes": int(counts[2])})
+        checked = score.get("checked_at")
+        return {"days": days,
+                "checked_at": checked if isinstance(checked, str) and len(checked) <= 40 and parse_iso(checked) else None}
+
     def _direct_rows(self) -> dict:
         return {(r["origin"], r["destination"]): r for r in self._conn().execute(
             "SELECT origin, destination, seen_at, looked_at, misses FROM direct_routes")}
@@ -915,6 +1038,7 @@ class BackOffice:
                 flights.extend(mine)
                 scanned.append({"origin": origin, "destination": dest, "date": date})
                 self._learn_direct(conn, now, origin, dest, result, mine)
+                self._keep_direct(conn, now, origin, dest, date, result)
                 conn.execute(
                     "INSERT INTO route_stats (origin, destination, scans, hits, last_hit_at) "
                     "VALUES (?, ?, 1, ?, ?) ON CONFLICT(origin, destination) DO UPDATE SET "
@@ -942,6 +1066,7 @@ class BackOffice:
         conn.commit()
         if scanned:
             self.cache.store_flights(flights, scanned_routes=scanned)
+            self._memo.pop("scorecard", None)
         if searches:
             self._after_batch(ok, blocked, errors)
         return {"stored": found, "ok": ok, "blocked": blocked, "errors": errors, "skipped": skipped}
@@ -1104,6 +1229,7 @@ class BackOffice:
             "markets": {**self.markets_info(), "guessed": guessed},
             "scope_routes": {name: len(self.routes(name)[0]) for name in ("top", "app", "network")},
             "direct": self.direct_view(s, now),
+            "score": self.scorecard(),
             "tiers": tiers,
             "hour": {"searches": last["searches"], "ok": last["ok"], "blocked": last["blocked"],
                      "errors": last["errors"], "flights": last["flights"]},
@@ -1132,6 +1258,7 @@ class BackOffice:
         """Drop detail nobody needs any more."""
         conn = self._conn()
         conn.execute("DELETE FROM scan_attempts WHERE date < ?", (self.day(-1),))
+        conn.execute("DELETE FROM direct_flights WHERE date < ?", (self.day(-1),))
         conn.execute("DELETE FROM device_days WHERE day < ?", (self.day(-400),))
         conn.execute("DELETE FROM usage_daily WHERE day < ?", (self.day(-400),))
         conn.execute("DELETE FROM events_daily WHERE day < ?", (self.day(-400),))
@@ -1180,6 +1307,7 @@ class BackOffice:
             "clock": {"utc_offset": int(offset.total_seconds() // 60) if offset is not None else 0},
             "scan": {"active": active,
                      "cities": sorted({origin for origin, _ in self.routes(s["scope"])[0]})},
+            "score": {key: value for key, value in self.scorecard().items() if key in ("days", "checked_at")},
         })
         return out
 
@@ -1208,6 +1336,10 @@ class BackOffice:
                     if offset != self._utc_offset:
                         self._utc_offset = offset
                         self._meta_set("mirror_clock", {"utc_offset": offset})
+            score = self._clean_score(payload.get("score"))
+            if score is not None:
+                self._meta_set("mirror_score", {**score, "at": iso(self.now())})
+                self._memo.pop("scorecard", None)
             if isinstance(scan, dict):
                 cities = scan.get("cities")
                 self._meta_set("mirror_scan", {

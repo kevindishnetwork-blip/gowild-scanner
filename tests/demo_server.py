@@ -64,7 +64,7 @@ def seed(office):
     if office._meta_get("demo_seeded"):
         return
     for table in ("markets", "usage_daily", "city_interest", "device_days", "events_daily", "donations", "scan_attempts",
-                  "scan_batches", "flights", "scan_log", "direct_routes", "route_stats"):
+                  "scan_batches", "flights", "scan_log", "direct_routes", "route_stats", "direct_flights"):
         conn.execute(f"DELETE FROM {table}")   # a half-finished earlier run
     conn.commit()
     rng = random.Random(7)
@@ -115,7 +115,7 @@ def seed(office):
     days = [office.day(0), office.day(1)]
     popular = set(office.popular())
     fares = [15.41, 15.41, 15.41, 13.91, 30.81]      # the last one is a trip with a layover
-    all_flights, checked = [], []
+    all_flights, checked, listed = [], [], []
     for origin, dest in office.covered(office.settings()):
         for date in days:
             roll = rng.random()
@@ -139,13 +139,25 @@ def seed(office):
                         "departure_time": clock(hour * 60 + minute), "arrival_time": clock(land),
                         "duration": f"{length // 60} hr {length % 60} min",
                         "stops": int(fare > 16), "stops_text": "1 Stop DEN" if fare > 16 else "Nonstop",
-                        "gowild_fare": fare, "scanned_at": at.isoformat(),
+                        "gowild_fare": fare, "standard_fare": float(rng.randint(79, 260)),
+                        "departure_utc": (now + timedelta(hours=rng.uniform(1, 5) + 24 * days.index(date))).isoformat(),
+                        "scanned_at": at.isoformat(),
                     })
             all_flights += flights
             checked.append((origin, dest, date, at, len(flights)))
+            # The score card counts every nonstop flight listed: these, and the ones with no GoWild seat.
+            leaves = (now + timedelta(hours=rng.uniform(1, 5) + 24 * days.index(date))).isoformat()
+            nonstop = [(f["flight_number"], f["departure_utc"], f["gowild_fare"], f["standard_fare"])
+                       for f in flights if not f["stops"]]
+            nonstop += [(f"F9 {rng.randint(5000, 5999)}", leaves, None, float(rng.randint(79, 260)))
+                        for _ in range(rng.randint(0, 3))]
+            listed += [(origin, dest, date, *one, iso(at)) for one in nonstop]
     # The flights go in through the cache's own connection, so finish that before writing here.
     office.cache.store_flights(all_flights, scanned_routes=[
         {"origin": o, "destination": d, "date": date} for o, d, date, _, _ in checked])
+    conn.executemany(
+        "INSERT OR REPLACE INTO direct_flights (origin, destination, date, flight_number, departure_utc, "
+        "gowild_fare, standard_fare, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", listed)
     for origin, dest, date, at, count in checked:
         conn.execute("UPDATE scan_log SET scanned_at = ? WHERE origin = ? AND destination = ? AND date = ?",
                      (at.isoformat(), origin, dest, date))

@@ -6,7 +6,7 @@ The app is free; it only asks for an optional donation.
 | Part | File | What it does |
 |---|---|---|
 | App | `static/index.html` | What people use. Reads flights from the server. |
-| Landing page | `static/landing.html` | Served at `/landing`. |
+| Landing page | `static/landing.html` | Served at `/landing`. Shows the score card. |
 | Back office | `static/admin.*`, `backoffice.py` | Served at `/admin`. Usage, donations, scanner switch and pace, settings. |
 | Server | `server.py`, `cache.py`, `config.py` | Stores what the scanners find and serves everything above. |
 | Scanner on this PC | `local_scanner.py` | Asks the server what to search next and runs those searches. |
@@ -135,6 +135,14 @@ and lets you choose a password. Forgot the password? Run `reset-password.bat`.
   then 6, 12, 24 and every 30. The Scanner page shows how many routes are known to fly
   nonstop, how many have not been looked at, and how many had none. Untick "Only search
   routes that fly nonstop" there to search every route.
+- **Score card**: every search passes on each nonstop flight the page lists, with or
+  without a GoWild seat, and the server keeps the latest list for each route and day. The
+  score card sets one against the other: "Today 24 of 78 direct flights are available for
+  $16". It counts flights checked lately (the same age limit as the app) that have not
+  left yet. It is on the landing page, which shows a day once at least 10 nonstop flights
+  are checked for it, and on the Scanner page. The landing page's table of real fares is
+  filled from the flights in the app. The public copy is sent the counts, not the list;
+  `/api/scorecard` returns what the page shows.
 - **Pace**: without a limit, popular routes are checked every 5 minutes. When someone looks up a city in
   the app, that city's other routes go to the front of the line and are checked again
   every 30 to 60 minutes for the next hour. Everything else is checked in the background,

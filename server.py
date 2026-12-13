@@ -251,6 +251,13 @@ def app_config():
     }
 
 
+@app.get("/api/scorecard")
+def scorecard():
+    """The score card the landing page shows: of the nonstop flights checked for today and
+    tomorrow, how many have a GoWild seat the app shows, and a few real fares."""
+    return office.scorecard()
+
+
 @app.post("/api/event")
 def app_event(request: Request, body: dict = Body(...)):
     """The app reports that the support pop-up was shown or used. Counts only."""

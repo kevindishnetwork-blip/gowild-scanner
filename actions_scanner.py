@@ -174,12 +174,39 @@ def _count_listed(data):
 _ONE_STOP = re.compile(r"^1\s+stop\s+([A-Za-z]{3})$", re.IGNORECASE)
 
 
+def _money(value):
+    try:
+        return round(float(value), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _direct_record(journey, flight):
+    """One nonstop flight as the page lists it. gowild_fare is None when no GoWild seat is
+    on sale for it."""
+    legs = flight.get("legs") or []
+    first = legs[0] if legs and isinstance(legs[0], dict) else {}
+    last = legs[-1] if legs and isinstance(legs[-1], dict) else first
+    fare = _money(flight.get("goWildFare")) if flight.get("isGoWildFareEnabled") else 0.0
+    return {
+        "date": str(journey.get("departureDate") or "")[:10],
+        "flight_number": "F9 {}".format(first.get("flightNumber", "")),
+        "departure_time": first.get("departureDateFormatted", ""),
+        "arrival_time": last.get("arrivalDateFormatted", ""),
+        "departure_utc": first.get("departureDateUtc", ""),
+        "duration": flight.get("duration", ""),
+        "gowild_fare": fare if fare > 0 else None,
+        "standard_fare": _money(flight.get("standardFare")),
+        "seats": flight.get("goWildFareSeatsRemaining"),
+    }
+
+
 def _nonstop_seen(data, origin="", dest=""):
     """What the page shows about nonstop flying, on any fare: how many nonstop flights it
-    lists for the route itself, and each city pair it shows being flown nonstop. A trip
-    with one stop in PHX is two nonstop flights: the origin to PHX, and PHX on to the
-    destination."""
-    nonstop, legs = 0, set()
+    lists for the route itself ("nonstop") and what each one is ("direct"), and each city
+    pair it shows being flown nonstop ("legs"). A trip with one stop in PHX is two nonstop
+    flights: the origin to PHX, and PHX on to the destination."""
+    nonstop, legs, direct = 0, set(), []
     for journey in ((data.get("journeys") or []) if isinstance(data, dict) else []):
         if not isinstance(journey, dict):
             continue
@@ -193,12 +220,13 @@ def _nonstop_seen(data, origin="", dest=""):
             if stops == 0 or (stops is None and text.lower() == "nonstop"):
                 nonstop += 1
                 legs.add((start, end))
+                direct.append(_direct_record(journey, flight))
             elif stops in (1, None):
                 via = _ONE_STOP.match(text)
                 if via:
                     legs.add((start, via.group(1).upper()))
                     legs.add((via.group(1).upper(), end))
-    return {"nonstop": nonstop,
+    return {"nonstop": nonstop, "direct": direct,
             "legs": sorted([a, b] for a, b in legs if len(a) == 3 and len(b) == 3 and a != b)}
 
 
@@ -216,7 +244,7 @@ async def scan_route_detailed(page, origin, dest, date_str, seen=None):
     "noform" (the search form was not on the page), "nodata" or "error".
 
     Pass a dict as `seen` to also get what a search that worked showed about nonstop
-    flying (see _nonstop_seen): it is filled in with "nonstop" and "legs"."""
+    flying (see _nonstop_seen): it is filled in with "nonstop", "direct" and "legs"."""
     try:
         if "www.flyfrontier.com" not in page.url:
             logger.info("Loading homepage...")

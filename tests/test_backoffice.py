@@ -787,6 +787,20 @@ class HttpTests(unittest.TestCase):
         self.assertEqual((after["known"] - before["known"], after["none"] - before["none"]), (1, 1))
         self.assertIn(("MCO", "DEN"), self.server.office.direct_pairs())
 
+    def test_4c_the_score_card_is_public_and_the_back_office_has_it_too(self):
+        c, day = self.client, self.server.office.day(0)
+        leaves = (datetime.now(tz=timezone.utc) + timedelta(hours=3)).isoformat()
+        direct = [{"date": day, "flight_number": f"F9 {n}", "departure_utc": leaves, "gowild_fare": fare,
+                   "standard_fare": 150.0} for n, fare in ((81, 15.41), (82, None), (83, None))]
+        result = {"origin": "MCO", "destination": "BOS", "date": day, "status": "ok", "listed": 3, "nonstop": 3,
+                  "direct": direct, "legs": [["MCO", "BOS"]],
+                  "flights": [{**flight("MCO", "BOS", day, "F9 81"), "standard_fare": 150.0, "departure_utc": leaves}]}
+        c.post("/api/worker/report", json={"worker_id": "t", "results": [result], "seconds": 9}, headers=self.worker)
+        card = c.get("/api/scorecard").json()
+        self.assertEqual((card["days"][0]["flights"], card["days"][0]["seats"], card["fare"]), (3, 1, 16))
+        self.assertIn(("MCO", "BOS"), {(e["origin"], e["destination"]) for e in card["examples"]})
+        self.assertEqual(c.get("/api/admin/state").json()["scanner"]["score"]["days"][0]["flights"], 3)
+
     def test_5_older_scanner_api_still_works(self):
         c = self.client
         tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -1273,6 +1287,129 @@ class FareCapTests(PublicCopyCase):
         self.assertEqual(self.carrier.round_trip()["routes"], 0)
 
 
+class ScoreCardTests(PublicCopyCase):
+    """The score card: of the nonstop flights checked, how many have a GoWild seat at $16 or less."""
+
+    def listed(self, number, fare=None, leaves="2026-12-13T23:00:00Z", standard=120.0, date=None):
+        """One nonstop flight as the scanner passes it on; no fare means no GoWild seat."""
+        return {"date": date or self.DAY, "flight_number": number, "departure_time": "5:00 PM",
+                "arrival_time": "7:00 PM", "departure_utc": leaves, "duration": "2 hrs",
+                "gowild_fare": fare, "standard_fare": standard, "seats": None}
+
+    def search(self, origin, dest, direct, date=None, office=None):
+        """The scanner checks a route and passes on the nonstop flights the page listed."""
+        date = date or self.DAY
+        found = [{**flight(origin, dest, date, d["flight_number"]), "gowild_fare": d["gowild_fare"],
+                  "standard_fare": d["standard_fare"], "departure_utc": d["departure_utc"]}
+                 for d in direct if d["gowild_fare"]]
+        return (office or self.home).record_results("pc", [{
+            "origin": origin, "destination": dest, "date": date, "status": "ok", "flights": found,
+            "listed": len(direct), "nonstop": len(direct), "direct": direct, "legs": []}], seconds=5)
+
+    def today(self, office=None):
+        return (office or self.home).scorecard()["days"][0]
+
+    def checked(self, office=None):
+        """How many nonstop flights the score card counts for today and for tomorrow."""
+        return [d["flights"] for d in (office or self.home).scorecard()["days"]]
+
+    def test_it_counts_seats_against_every_nonstop_flight_checked(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41), self.listed("F9 2"), self.listed("F9 3", 15.41)])
+        self.search("DEN", "LAX", [self.listed("F9 4"), self.listed("F9 5")])
+        card = self.home.scorecard()
+        self.assertEqual(card["days"], [{"date": "2026-12-13", "flights": 5, "seats": 2, "routes": 2},
+                                        {"date": "2026-12-14", "flights": 0, "seats": 0, "routes": 0}])
+        self.assertEqual((card["fare"], card["min_flights"], card["checked_at"]), (16, 10, iso(self.clock)))
+
+    def test_a_seat_over_the_fare_shown_does_not_count(self):
+        self.search("DEN", "CUN", [self.listed("F9 1", 89.50), self.listed("F9 2", 15.41)])
+        self.assertEqual((self.today()["flights"], self.today()["seats"]), (2, 1))
+        self.home.update_settings({"max_fare": 0})                    # every GoWild seat counts
+        self.assertEqual(self.today()["seats"], 2)
+        self.assertIsNone(self.home.scorecard()["fare"])
+
+    def test_flights_that_have_left_or_were_checked_too_long_ago_drop_out(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41, leaves="2026-12-13T19:00:00Z"),
+                                   self.listed("F9 2", 15.41, leaves="2026-12-13T23:00:00Z")])
+        self.assertEqual((self.today()["flights"], self.today()["seats"]), (2, 2))
+        self.later(90)                                                # 19:30: the first has gone
+        self.assertEqual((self.today()["flights"], self.today()["seats"]), (1, 1))
+        self.later(600)                                               # checked more than 10 hours ago
+        self.assertEqual(self.today()["flights"], 0)
+
+    def test_a_new_search_replaces_what_was_listed_for_that_route_and_day(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41), self.listed("F9 2", 15.41)])
+        self.later(30)
+        self.search("DEN", "LAS", [self.listed("F9 1"), self.listed("F9 3")])     # one sold out, one new
+        self.assertEqual((self.today()["flights"], self.today()["seats"]), (2, 0))
+        self.home.record_results("old", [{"origin": "DEN", "destination": "LAS", "date": self.DAY,
+                                          "status": "ok", "flights": []}], seconds=5)   # an older scanner
+        self.assertEqual(self.today()["flights"], 2)                  # says nothing, changes nothing
+
+    def test_junk_in_the_list_is_left_out(self):
+        junk = [self.listed("F9 1", 15.41), "x", {"flight_number": ""}, self.listed("F9 9", date="2026-12-20"),
+                {**self.listed("F9 2"), "gowild_fare": "free", "seats": True, "standard_fare": float("inf")},
+                self.listed("F9 "), self.listed("F9 ")]      # two flights the page gave no number for
+        self.home.record_results("pc", [{"origin": "DEN", "destination": "LAS", "date": self.DAY, "status": "ok",
+                                         "flights": [], "direct": junk}], seconds=5)
+        rows = [tuple(r) for r in self.home._conn().execute(
+            "SELECT flight_number, gowild_fare, standard_fare, seats FROM direct_flights ORDER BY flight_number")]
+        self.assertEqual(rows, [("? 6", None, 120.0, None), ("? 7", None, 120.0, None),
+                                ("F9 1", 15.41, 120.0, None), ("F9 2", None, None, None)])
+
+    def test_real_fares_to_show_are_the_biggest_savings_one_a_route(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41, standard=99.0), self.listed("F9 2", 15.41, standard=180.0)])
+        self.search("DEN", "ATL", [self.listed("F9 3", 15.41, standard=445.0)])
+        self.search("DEN", "CUN", [self.listed("F9 4", 89.5, standard=500.0)])    # not shown in the app
+        examples = self.home.scorecard()["examples"]
+        self.assertEqual([(e["origin"], e["destination"], e["standard_fare"], e["gowild_fare"]) for e in examples],
+                         [("DEN", "ATL", 445.0, 15.41), ("DEN", "LAS", 180.0, 15.41)])
+
+    def test_the_public_copy_is_sent_the_counts_and_works_out_the_fares_itself(self):
+        self.assertEqual(self.checked(self.public), [0, 0])           # nothing sent yet
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41, standard=180.0), self.listed("F9 2")])
+        self.carrier.round_trip()
+        card = self.public.scorecard()
+        self.assertEqual(card["days"][0], {"date": "2026-12-13", "flights": 2, "seats": 1, "routes": 1})
+        self.assertEqual(card["checked_at"], iso(self.clock))
+        self.assertEqual([(e["origin"], e["destination"]) for e in card["examples"]], [("DEN", "LAS")])
+        self.assertEqual(self.public._conn().execute("SELECT COUNT(*) FROM direct_flights").fetchone()[0], 0)
+        self.later(601)                                               # the carrier has been gone ten hours
+        self.assertEqual(self.checked(self.public), [0, 0])
+        self.assertIsNone(self.public.scorecard()["checked_at"])
+
+    def test_the_public_copy_matches_the_counts_to_its_own_today_and_tomorrow(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41, leaves="2026-12-15T02:00:00Z", date="2026-12-14"),
+                                   self.listed("F9 2", leaves="2026-12-15T03:00:00Z", date="2026-12-14")],
+                    date="2026-12-14")
+        self.carrier.round_trip()
+        self.assertEqual(self.checked(self.public), [0, 2])           # tomorrow's flights
+        self.later(540)                                               # past midnight, carrier away since
+        self.public.day = lambda offset=0: (datetime(2026, 12, 14) + timedelta(days=offset)).strftime("%Y-%m-%d")
+        days = self.public.scorecard()["days"]
+        self.assertEqual([(d["date"], d["flights"], d["seats"]) for d in days],
+                         [("2026-12-14", 2, 1), ("2026-12-15", 0, 0)])  # the same flights are today's now
+
+    def test_the_public_copy_takes_only_a_well_formed_score(self):
+        clean = BackOffice._clean_score
+        good = {"days": [{"date": "2026-12-13", "flights": 78, "seats": 24, "routes": 30}], "checked_at": iso(self.clock)}
+        self.assertEqual(clean({**good, "extra": "x"}), good)
+        for bad in (None, {}, {"days": "x"}, {"days": [{"date": "soon", "flights": 1, "seats": 0, "routes": 1}]},
+                    {"days": [{"date": "2026-12-13", "flights": 5, "seats": 9, "routes": 1}]},
+                    {"days": [{"date": "2026-12-13", "flights": "5", "seats": 1, "routes": 1}]},
+                    {"days": [{"date": "2026-12-13", "flights": True, "seats": 0, "routes": 1}]}):
+            self.assertIsNone(clean(bad), bad)
+        self.assertIsNone(clean({**good, "checked_at": "yesterday"})["checked_at"])
+        self.public.mirror_apply({"score": {"days": "junk"}})
+        self.assertEqual(self.checked(self.public), [0, 0])
+
+    def test_old_days_are_cleared_out(self):
+        self.search("DEN", "LAS", [self.listed("F9 1", 15.41, date="2026-12-10")], date="2026-12-10")
+        self.search("DEN", "LAS", [self.listed("F9 2", 15.41)])
+        self.home.prune()
+        self.assertEqual([r[0] for r in self.home._conn().execute("SELECT date FROM direct_flights")], ["2026-12-13"])
+
+
 class PublicCopyHttpTests(unittest.TestCase):
     """The same server, started as a public copy: flights and the app, nothing else."""
 
@@ -1526,8 +1663,11 @@ class ScanRouteTests(unittest.TestCase):
         status, flights, listed = asyncio.run(
             actions_scanner.scan_route_detailed(page, "DEN", "LAS", "2026-12-14", seen))
         self.assertEqual((status, len(flights), listed), ("ok", 2, 5))
-        self.assertEqual(seen, {"nonstop": 2, "legs": [["DEN", "LAS"], ["DEN", "PHX"], ["DEN", "SLC"],
-                                                       ["PHX", "LAS"], ["SLC", "LAS"]]})
+        self.assertEqual((seen["nonstop"], seen["legs"]),
+                         (2, [["DEN", "LAS"], ["DEN", "PHX"], ["DEN", "SLC"], ["PHX", "LAS"], ["SLC", "LAS"]]))
+        # every nonstop flight is passed on, with its GoWild fare only when a seat is on sale
+        self.assertEqual([(f["flight_number"], f["gowild_fare"], f["date"]) for f in seen["direct"]],
+                         [("F9 2000", 15.41, "2026-12-14"), ("F9 2001", None, "2026-12-14")])
         nothing = {}
         blocked = FakePage(lands_on="https://booking.flyfrontier.com/Flight/Redirect")
         asyncio.run(actions_scanner.scan_route_detailed(blocked, "DEN", "LAS", "2026-12-14", nothing))

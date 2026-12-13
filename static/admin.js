@@ -451,6 +451,20 @@
            h('div', { class: 'actions' }, button, message));
     }
 
+    // What the landing page's score card is showing, or would show.
+    function scoreCard(score, maxAge) {
+        if (!score || !(score.days || []).length) return null;
+        const what = score.fare ? 'available for $' + score.fare : 'with a GoWild seat';
+        return card('Score card',
+            h('div', { class: 'tiles' }, score.days.map((d, i) =>
+                tile(i ? 'Tomorrow' : 'Today', [n(d.seats), h('small', null, ' of ' + n(d.flights))],
+                     d.flights ? 'direct flights ' + what + ', on ' + plural(d.routes, 'route')
+                               : 'no direct flights checked yet'))),
+            h('p', { class: 'note' }, 'Direct flights checked in the last ' + span(maxAge) +
+              ' that have not left yet, with or without a GoWild seat. The landing page shows a day once it has at least ' +
+              n(score.min_flights) + ' of them.'));
+    }
+
     function pageScanner() {
         const sc = state.scanner, set = state.settings;
         const status = scannerStatus(sc);
@@ -579,6 +593,7 @@
                   'So most searches teach it several routes at once.'),
                 h('p', { class: 'note' }, 'A route counts as nonstop for ' + n(direct.days) +
                   ' days after a nonstop flight was last seen on it. To search every route again, untick "Only search routes that fly nonstop" below.')) : null,
+            scoreCard(sc.score, set.max_age_minutes),
             card('Pace', h('p', { class: 'sub' }, 'Changes take effect on the next round of searches.'),
                  settingsForm(parts, null, 'Save pace')),
             card('Departure cities',
