@@ -1,6 +1,9 @@
 """
 GoWild Scanner API server.
 Serves the app, the cached GoWild flights, the scanner worker API and the back office.
+
+Started with GOWILD_MIRROR=1 it is a "public copy" instead: the app and the flight list it
+is handed, with no back office and no scanner API (see config.mirror_mode).
 """
 
 import asyncio
@@ -11,7 +14,7 @@ import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query, Header, Request
@@ -34,10 +37,34 @@ STARTED_AT = datetime.now(tz=timezone.utc)
 COOKIE = "gw_admin"
 
 _env_ttl = os.environ.get("GOWILD_CACHE_TTL")
+MIRROR = config.mirror_mode()   # True on a public copy
 cache = FlightCache()
-office = BackOffice(cache, default_max_age=int(_env_ttl) if _env_ttl else None)
+office = BackOffice(cache, default_max_age=int(_env_ttl) if _env_ttl else None, mirror=MIRROR)
 auth = AdminAuth()
 limiter = RateLimiter()
+
+# When this server is open to the public through Tailscale Funnel (GOWILD_PRIVATE=tailscale),
+# the back office and the scanners' API stay private: they answer only to requests that
+# Tailscale vouches for as a person on your own network, or that are made on this machine.
+# Everyone else is told "not found". This relies on the server listening on 127.0.0.1 only,
+# so the one way in from outside is Tailscale's proxy, which strips these headers from
+# whatever a visitor sends and sets them itself.
+PRIVATE_MODE = os.environ.get("GOWILD_PRIVATE", "").strip().lower()
+PRIVATE_LOGINS = frozenset(
+    x.strip().lower() for x in os.environ.get("GOWILD_PRIVATE_LOGINS", "").split(",") if x.strip())
+PRIVATE_PATHS = ("/admin", "/api/admin", "/api/worker", "/static/admin")
+
+
+def private_request_allowed(headers) -> bool:
+    """May this request use the private paths? `headers` is the request's headers."""
+    if headers.get("tailscale-funnel-request"):
+        return False                  # came in through the public door
+    if not headers.get("x-forwarded-for"):
+        return True                   # made on this machine itself, not through the proxy
+    login = (headers.get("tailscale-user-login") or "").strip().lower()
+    if not login:
+        return False                  # the public, or a tagged device with no person behind it
+    return not PRIVATE_LOGINS or login in PRIVATE_LOGINS
 
 POPULAR_CITIES = [
     "ATL", "DEN", "DFW", "IAH", "LAX", "LAS", "MCO", "MIA", "ORD",
@@ -54,7 +81,7 @@ def _check_worker_key(key: str):
 
 
 def _day(offset: int = 0) -> str:
-    return (datetime.now() + timedelta(days=offset)).strftime("%Y-%m-%d")
+    return office.day(offset)
 
 
 def _check_date(date: str | None):
@@ -83,7 +110,8 @@ def _count_lookup(request: Request, origin: str, auto: int):
     so nobody can fill the database by hammering this."""
     if auto or origin not in _APP_CITY_SET:
         return
-    if not limiter.allow(f"lookup:{_client_ip(request)}", 2000, 3600):
+    if not (limiter.allow(f"lookup:{_client_ip(request)}", 2000, 3600)
+            and limiter.allow("lookup:*", 30000, 3600)):
         return
     try:
         office.record_lookup(origin, request.headers.get("x-gw-device"))
@@ -94,7 +122,7 @@ def _count_lookup(request: Request, origin: str, auto: int):
 async def _housekeeping():
     while True:
         try:
-            await asyncio.to_thread(cache.cleanup)
+            await asyncio.to_thread(cache.cleanup, 24, office.day(-1))
             await asyncio.to_thread(office.prune)
         except Exception:
             logger.exception("Housekeeping failed")
@@ -104,7 +132,12 @@ async def _housekeeping():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("GoWild Scanner API starting up")
-    if auth.setup_code():
+    if MIRROR:
+        logger.info("This is a public copy: the app and the flight list only, no back office. %s",
+                    "It takes the list from the carrier whose key fingerprint it holds."
+                    if config.mirror_key_hash() else
+                    "NO carrier key fingerprint was found, so nothing can hand it a flight list.")
+    elif auth.setup_code():
         logger.info("Back office password not set yet. The setup code is in %s", config.SETUP_CODE_PATH)
     task = asyncio.create_task(_housekeeping())
     yield
@@ -125,6 +158,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def keep_private_paths_private(request: Request, call_next):
+    path = request.scope["path"]
+    if MIRROR:                               # a public copy has no back office and takes no scanners
+        hidden = path.startswith(PRIVATE_PATHS)
+    elif path.startswith("/api/mirror"):     # and only a public copy is fed this way
+        hidden = True
+    else:
+        hidden = (PRIVATE_MODE == "tailscale" and path.startswith(PRIVATE_PATHS)
+                  and not private_request_allowed(request.headers))
+    if hidden:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return await call_next(request)
 
 
 # ── Flights (what the app reads) ───────────────────────────────────────────
@@ -170,6 +218,10 @@ def scan_all_cached(
     flights = cache.get_flights(origin, date, max_age_minutes=max_age)
     is_stale = cache.is_stale(origin, date, max_age_minutes=max_age)
     _count_lookup(request, origin, auto)
+    try:   # a lookup puts the city at the front of the scanner's line; say so if one is at work
+        rechecking = office.rechecking(origin)
+    except Exception:
+        rechecking = False
 
     return {
         "origin": origin,
@@ -179,6 +231,7 @@ def scan_all_cached(
         "fresh": not is_stale,
         "cache_ttl_minutes": max_age,
         "checked": cache.scan_summary(origin, date),
+        "rechecking": rechecking,
     }
 
 
@@ -234,6 +287,37 @@ def worker_markets(body: dict = Body(...), x_worker_key: str = Header(None)):
         raise HTTPException(400, str(e))
     logger.info("Route list updated: %d routes", count)
     return {"status": "ok", "routes": count}
+
+
+@app.post("/api/worker/export")
+def worker_export(body: dict = Body(...), x_worker_key: str = Header(None)):
+    """The carrier asks for what has been checked since the change number its public copy
+    has reached, to take it there."""
+    _check_worker_key(x_worker_key or "")
+    return office.mirror_export(body.get("after"), str(body.get("dataset") or ""), body.get("limit"))
+
+
+@app.post("/api/worker/usage")
+def worker_usage(body: dict = Body(...), x_worker_key: str = Header(None)):
+    """...and brings back what people did on the public copy, to be counted here."""
+    _check_worker_key(x_worker_key or "")
+    try:
+        added = office.mirror_usage(str(body.get("source") or ""), body.get("usage"), body.get("looking"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "ok", **added}
+
+
+@app.post("/api/mirror/sync")
+def mirror_sync(request: Request, body: dict = Body(...), x_mirror_key: str = Header(None)):
+    """Public copy only: the carrier hands over the latest flight list and takes back the
+    usage counts gathered here. It proves itself with a key this copy knows only the
+    fingerprint of."""
+    if not config.mirror_key_ok(x_mirror_key or ""):
+        if not limiter.allow(f"mirror:{_client_ip(request)}", 20, 300):
+            raise HTTPException(429, "Too many tries")
+        raise HTTPException(401, "Invalid key")
+    return office.mirror_apply(body)
 
 
 @app.post("/api/worker/submit")
@@ -341,13 +425,23 @@ async def get_status():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "timestamp": datetime.now(tz=timezone.utc).isoformat()}
+    out = {"status": "ok", "timestamp": datetime.now(tz=timezone.utc).isoformat()}
+    if MIRROR:
+        out["public_copy"] = await asyncio.to_thread(office.mirror_health)
+    return out
 
 
 # ── Back office ────────────────────────────────────────────────────────────
 
 def _client_ip(request: Request) -> str:
     host = request.client.host if request.client else "unknown"
+    if MIRROR:   # a public copy sits behind its host's proxy, which is the only way in to it
+        for name in ("cf-connecting-ip", "true-client-ip"):
+            value = (request.headers.get(name) or "").strip()
+            if value:
+                return value[:60]
+        first = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        return first[:60] or host
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded and host in ("127.0.0.1", "::1"):  # behind a proxy on this machine
         return forwarded.split(",")[-1].strip()
@@ -453,6 +547,7 @@ def admin_state(request: Request):
         "usage": office.usage(),
         "donations": office.donations(),
         "scanner": office.scanner_view(),
+        "public_copy": office.public_copy_view(),
         "settings": office.settings(),
         "activity": office.activity(),
         "server": {

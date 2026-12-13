@@ -1,0 +1,4 @@
+# Fingerprint (SHA-256) of the key the carrier on the scanning PC shows the public copy.
+# Not a secret: it cannot be turned back into the key, which never leaves that PC.
+# Made by:  python mirror_relay.py --setup URL   (or --new-key to replace it)
+cdb06f6cdb47c5f0359e23f90f53968ce121404708f5b3c8fcb7f95f7e931064

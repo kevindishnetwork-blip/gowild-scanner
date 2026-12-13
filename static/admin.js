@@ -86,7 +86,7 @@
                 }
                 return data;
             }),
-            () => { throw new Error('Cannot reach GoWild Scanner. Is it running on the PC?'); });
+            () => { throw new Error('Cannot reach GoWild Scanner. Is its server running?'); });
     }
 
     const n = (x) => Number(x || 0).toLocaleString('en-US');
@@ -266,7 +266,7 @@
         const programDown = seen == null || seen > 600;
         if (!sc.enabled) {
             return { level: 'off', label: 'Off',
-                     text: 'The scanner is switched off. This PC is not checking Frontier, so the app only has what was found earlier.' };
+                     text: 'The scanner is switched off. Nothing is checking Frontier, so the app only has what was found earlier.' };
         }
         if (programDown) {
             return { level: 'critical', label: 'Not running',
@@ -294,6 +294,21 @@
                        (trouble ? ', ' + n(trouble) + ' did not work' : '') + '.' };
     }
 
+    // The public site is a separate copy that the PC keeps up to date. Nothing to show until
+    // one has been fed from here at least once.
+    function publicCopyStatus(pc) {
+        const seen = pc ? pc.seconds_ago : null;
+        if (seen == null) return null;
+        if (seen <= 180) {
+            return { level: 'good', label: 'Up to date',
+                     text: 'The public site got the latest flight list ' + ago(seen / 60) + '.' };
+        }
+        const text = 'The public site last got the flight list ' + ago(seen / 60) +
+                     '. The PC carries it there, so make sure GoWild Scanner is running on the PC.';
+        return seen <= 900 ? { level: 'warning', label: 'Behind', text: text }
+                           : { level: 'critical', label: 'Not updating', text: text };
+    }
+
     const statusRow = (status) => h('div', { class: 'status-row' },
         pill(status.level, status.label), h('p', { class: 'sub' }, status.text));
 
@@ -302,7 +317,11 @@
     function pageOverview() {
         const u = state.usage, sc = state.scanner, d = state.donations;
         const status = scannerStatus(sc);
+        const publicCopy = publicCopyStatus(state.public_copy);
         const todo = [];
+        if (publicCopy && publicCopy.level !== 'good') {
+            todo.push([publicCopy.level, [publicCopy.text]]);
+        }
         if (!state.settings.donate_url) {
             todo.push(['warning', ['No donation link yet, so the support pop-up stays hidden in the app. ',
                                    link('#donations', 'Add your link')]]);
@@ -321,6 +340,7 @@
                      n(sc.flights_shown.today) + ' today, ' + n(sc.flights_shown.tomorrow) + ' tomorrow'),
                 tile('Donations, last 30 days', money(d.month_cents), plural(d.month_count, 'donation') + ' recorded')),
             card('Scanner', statusRow(status)),
+            publicCopy ? card('Public site', statusRow(publicCopy)) : null,
             todo.length ? card('Worth a look', h('ul', { class: 'todo' },
                 todo.map(([level, body]) => h('li', null, icon(level), h('span', null, body))))) : null,
             card('Lookups per day', h('p', { class: 'sub' }, 'Last 14 days. A lookup is one time someone asked the app for flights.'),
@@ -379,7 +399,10 @@
             button, message);
     }
 
-    function tierCard(title, t) {
+    function tierCard(title, t, emptyText, about) {
+        if (!t.searches) {
+            return h('section', { class: 'card tier' }, h('h3', null, title), h('p', { class: 'sub' }, emptyText));
+        }
         const notes = [];
         if (t.never) notes.push(n(t.never) + ' not checked yet');
         if (t.oldest_minutes != null) notes.push('oldest check ' + ago(t.oldest_minutes));
@@ -389,7 +412,7 @@
               h('small', null, ' of ' + n(t.searches) + ' checked in the last ' + span(t.target_minutes))),
             meter(t.on_time, t.searches),
             h('div', { class: 'meter-line' },
-              h('span', null, plural(t.routes, 'route') + ' × today and tomorrow'),
+              h('span', null, (about ? about + ' · ' : '') + plural(t.routes, 'route') + ' × today and tomorrow'),
               h('span', null, notes.join(' · '))));
     }
 
@@ -431,11 +454,15 @@
         const tiers = sc.tiers;
         const measured = sc.per_minute;
         const speed = measured || set.tabs * 6;
+        const late = 2 * set.all_minutes;             // "every 30 to 60 minutes"
+        const pace = span(set.all_minutes) + ' to ' + span(late);
         const popularLoad = set.popular_minutes ? tiers.popular.searches / set.popular_minutes : 0;
         const leftForRest = Math.max(speed - popularLoad, 0.4 * speed);
-        const pass = measured && sc.sweep_minutes != null ? sc.sweep_minutes
-            : leftForRest ? tiers.all.searches / leftForRest : null;
-        const total = tiers.popular.searches + tiers.all.searches;
+        const background = leftForRest - (set.all_minutes ? tiers.wanted.searches / set.all_minutes : 0);
+        const pass = measured ? sc.sweep_minutes : background > 0 ? tiers.all.searches / background : null;
+        const perCity = sc.cities.length ? (tiers.wanted.searches + tiers.all.searches) / sc.cities.length : 0;
+        const canHold = perCity ? Math.floor(leftForRest * late / perCity) : 0;
+        const looking = sc.looking || [];
         const keepsUp = speed >= sc.needed_per_minute;
         const counts = sc.scope_routes || {};
 
@@ -449,7 +476,8 @@
             scopeOption('network', "Frontier's whole network", counts.network ? '(' + plural(counts.network, 'route') + ')' : ''));
         const parts = [
             numberField('popular_minutes', 'Check popular routes every', 'minutes'),
-            numberField('all_minutes', 'Check every other route every', 'minutes'),
+            numberField('all_minutes', 'Check a city people are looking at every', 'minutes',
+                        'When someone looks up a city in the app, its other routes go to the front of the line for the next hour. With many cities being looked at at once this can stretch to twice as long. Everything else is checked in the background.'),
             numberField('popular_routes', 'Routes treated as popular', 'routes',
                         'Chosen for you: the cities people look up most and the routes that most often have GoWild seats.'),
             numberField('tabs', 'Searches running at once', 'at a time',
@@ -461,30 +489,48 @@
                     h('div', { class: 'hint' }, 'Fewer routes means each one is checked more often.')) },
         ];
 
-        const explain = keepsUp
-            ? 'At this speed the scanner can keep up with both targets.'
-            : 'One internet connection cannot search this many routes that often. The scanner keeps the popular routes on schedule first, then works through all the others, always taking the route that has waited longest. People using the app see when each flight was last checked.';
-        const tooOld = pass != null && pass > set.max_age_minutes
+        const explain = 'Popular routes are checked every ' + span(set.popular_minutes) +
+            ". When someone looks up a city in the app, the rest of that city's routes go to the front of the line and are checked again every " +
+            pace + ' for the next hour. Everything else is checked in the background, longest wait first. ' +
+            "The app shows people how long ago each flight was checked and points them to Frontier's site for anything newer.";
+        const behind = speed < popularLoad
             ? h('div', { class: 'banner is-warning gap' }, h('span', null,
-                'One full pass (about ' + span(pass) + ') takes longer than flights stay in the app (' + span(set.max_age_minutes) +
-                '), so some cities will show nothing between checks. Cover fewer routes, or raise "Stop showing a flight after".'))
+                'At this speed the popular routes cannot all be checked every ' + span(set.popular_minutes) +
+                '. They still go first. Treat fewer routes as popular, or check them less often.'))
+            : !keepsUp
+            ? h('div', { class: 'banner is-warning gap' }, h('span', null,
+                'More cities are being looked at right now than one connection can keep at this pace, so their checks are running past ' +
+                span(late) + '.'))
+            : null;
+        const tooOld = pass != null && pass > set.max_age_minutes
+            ? h('div', { class: 'banner is-info gap' }, h('span', null,
+                'One lap of the background routes (about ' + span(pass) + ') takes longer than flights stay in the app (' + span(set.max_age_minutes) +
+                '), so a city nobody has opened for a while can show nothing at first. It is checked within minutes of someone opening it. Covering fewer routes shortens the lap.'))
             : null;
 
         return [
             switchCard(sc, status),
             pauseBanner(sc),
             h('div', { class: 'two' },
-                tierCard('Popular routes · every ' + span(set.popular_minutes), tiers.popular),
-                tierCard('All other routes · every ' + span(set.all_minutes), tiers.all)),
+                tierCard('Popular routes · every ' + span(set.popular_minutes), tiers.popular,
+                         'None. Set "Routes treated as popular" above zero to use this.'),
+                tierCard('Cities people are looking at · every ' + pace, tiers.wanted,
+                         looking.length ? 'The cities being looked at have no other routes to check.'
+                                        : 'Nobody has looked up a city in the last hour.',
+                         looking.map((c) => c.origin).join(', ')),
+                tierCard('Everything else · in the background', tiers.all, 'Nothing else to check.')),
             card('Can it keep up?',
                 h('div', { class: 'tiles' },
                     tile('Speed', [measured ? (Math.round(measured * 10) / 10) : 'about ' + n(speed), h('small', null, ' a minute')],
                          measured ? 'searches, measured over the last hour' : 'estimate: about 6 searches a minute for each one running'),
-                    tile('Needed for both targets', [n(Math.ceil(sc.needed_per_minute)), h('small', null, ' a minute')],
-                         n(total) + ' searches: every route, today and tomorrow'),
-                    tile('One full pass takes', pass == null ? 'not known yet' : 'about ' + span(pass),
-                         'your target is ' + span(set.all_minutes))),
+                    tile('Popular routes use', [n(Math.ceil(popularLoad)), h('small', null, ' a minute')],
+                         'leaves about ' + n(Math.floor(leftForRest)) + ' a minute for everything else'),
+                    tile('Cities it can keep at ' + pace, 'about ' + n(canHold),
+                         looking.length === 1 ? '1 is being looked at now' : n(looking.length) + ' are being looked at now'),
+                    tile('One lap of everything else', pass == null ? 'on hold' : 'about ' + span(pass),
+                         pass == null ? 'the cities being looked at are using the whole scanner' : 'the cities nobody is looking at')),
                 h('p', { class: 'sub gap' }, explain),
+                behind,
                 tooOld,
                 h('p', { class: 'note' }, "More computers on the same internet connection would not make this faster. The PC is not the limit: Frontier's site is, and it sees one connection.")),
             card('Pace', h('p', { class: 'sub' }, 'Changes take effect on the next round of searches.'),
@@ -496,10 +542,11 @@
                         (sc.markets.updated_at ? dateTime(sc.markets.updated_at) : 'never') + '.'
                       : "Frontier's route list has not been fetched yet, so these are every pair of app cities."),
                 fold('cities', 'Show every city (' + sc.cities.length + ')', table(
-                    ['City', ['Routes', 'num hide-s'], 'Checked in the last ' + span(set.all_minutes), 'Last check',
+                    ['City', ['Routes', 'num hide-s'], 'Checked in the last ' + span(late), 'Last check',
                      [dayLabel(sc.dates[0]), 'num'], [dayLabel(sc.dates[1]), 'num']],
                     sc.cities.map((c) => [
-                        [h('span', { class: 'code' }, c.origin), h('span', { class: 'soft hide-s' }, ' ' + (CITY[c.origin] || ''))],
+                        [h('span', { class: 'code' }, c.origin), h('span', { class: 'soft hide-s' }, ' ' + (CITY[c.origin] || '')),
+                         c.looking ? [' ', h('span', { class: 'chip' }, 'looking now')] : null],
                         n(c.routes),
                         h('div', { class: 'wide' }, meter(c.on_time, c.searches),
                           h('div', { class: 'soft' }, n(c.on_time) + ' of ' + n(c.searches))),

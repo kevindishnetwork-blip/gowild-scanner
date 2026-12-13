@@ -7,6 +7,11 @@ app and the back office without touching the real data and without contacting Fr
 Everything it writes goes to a separate demo folder (default: gowild-demo in the temp
 folder). The back office there starts with no password: the one-time setup code is in
 setup-code.txt inside that folder. Delete the folder to start the demo over.
+
+To see a public copy as well (the app only, fed from the demo above):
+
+    .venv\\Scripts\\python tests\\demo_server.py --public     starts it on http://127.0.0.1:8011
+    .venv\\Scripts\\python tests\\demo_server.py --carry      one trip of the carrier between the two
 """
 
 import os
@@ -17,13 +22,36 @@ from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEMO_DIR = Path(sys.argv[1] if len(sys.argv) > 1 else Path(tempfile.gettempdir()) / "gowild-demo")
+PUBLIC, CARRY = "--public" in sys.argv[1:], "--carry" in sys.argv[1:]
+_folders = [a for a in sys.argv[1:] if not a.startswith("--")]
+HOME_DIR = Path(tempfile.gettempdir()) / "gowild-demo"
+DEMO_DIR = Path(_folders[0]) if _folders else (Path(str(HOME_DIR) + "-public") if PUBLIC else HOME_DIR)
 DEMO_DIR.mkdir(parents=True, exist_ok=True)
 os.environ["GOWILD_DATA_DIR"] = str(DEMO_DIR)
-for name in ("GOWILD_DB_PATH", "GOWILD_ADMIN_PASSWORD", "GOWILD_CACHE_TTL"):
+for name in ("GOWILD_DB_PATH", "GOWILD_ADMIN_PASSWORD", "GOWILD_CACHE_TTL", "GOWILD_MIRROR",
+             "GOWILD_MIRROR_KEY_SHA256", "GOWILD_SERVER", "GOWILD_WORKER_KEY"):
     os.environ.pop(name, None)
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
+
+# The demo carrier's key. It only ever opens the demo public copy on this machine.
+DEMO_KEY = "demo-carrier-key-for-this-machine-only-000000"
+PUBLIC_PORT = 8011
+if PUBLIC:
+    import hashlib
+    os.environ["GOWILD_MIRROR"] = "1"
+    os.environ["GOWILD_MIRROR_KEY_SHA256"] = hashlib.sha256(DEMO_KEY.encode()).hexdigest()
+
+if CARRY:
+    import config
+    import mirror_relay
+    carrier = mirror_relay.Carrier("http://127.0.0.1:8010", config.worker_key(),
+                                   f"http://127.0.0.1:{PUBLIC_PORT}", DEMO_KEY)
+    try:
+        print(mirror_relay.describe(carrier.round_trip()) or "The public copy is already up to date.")
+    except mirror_relay.CarrierError as e:
+        sys.exit(str(e))
+    sys.exit(0)
 
 import server  # noqa: E402  (after the environment is set)
 from backoffice import APP_CITIES, iso  # noqa: E402
@@ -35,7 +63,7 @@ def seed(office):
     conn = office._conn()
     if office._meta_get("demo_seeded"):
         return
-    for table in ("markets", "usage_daily", "device_days", "events_daily", "donations", "scan_attempts",
+    for table in ("markets", "usage_daily", "city_interest", "device_days", "events_daily", "donations", "scan_attempts",
                   "scan_batches", "flights", "scan_log"):
         conn.execute(f"DELETE FROM {table}")   # a half-finished earlier run
     conn.commit()
@@ -118,6 +146,10 @@ def seed(office):
             (iso(now - timedelta(seconds=100 * (34 - i))), 12 if i % 9 else 11, 0 if i % 9 else 1, found,
              rng.uniform(27, 36)))
     conn.commit()
+    for origin, minutes in ((APP_CITIES[1], 4), (APP_CITIES[20], 37)):     # two cities someone is looking at
+        conn.execute("INSERT OR REPLACE INTO city_interest (origin, at) VALUES (?, ?)",
+                     (origin, iso(now - timedelta(minutes=minutes))))
+    conn.commit()
     office._meta_set("worker_seen", {"id": "pc-demo", "at": iso(now)})
     office._meta_set("demo_seeded", True)
 
@@ -125,7 +157,12 @@ def seed(office):
 if __name__ == "__main__":
     import uvicorn
 
-    seed(server.office)
-    print(f"GoWild Scanner demo: http://127.0.0.1:{PORT}/  (back office: /admin)")
-    print(f"Demo data folder: {DEMO_DIR}")
-    uvicorn.run(server.app, host="127.0.0.1", port=PORT, log_level="warning")
+    if PUBLIC:
+        print(f"GoWild Scanner public copy demo: http://127.0.0.1:{PUBLIC_PORT}/  (no back office)")
+        print("Fill it from the demo server with:  python tests/demo_server.py --carry")
+        uvicorn.run(server.app, host="127.0.0.1", port=PUBLIC_PORT, log_level="warning")
+    else:
+        seed(server.office)
+        print(f"GoWild Scanner demo: http://127.0.0.1:{PORT}/  (back office: /admin)")
+        print(f"Demo data folder: {DEMO_DIR}")
+        uvicorn.run(server.app, host="127.0.0.1", port=PORT, log_level="warning")

@@ -6,12 +6,16 @@ Everything that has to survive a restart lives in DATA_DIR (default: ./data):
     gowild.db        flights, usage counts, donations, scan history, settings
     config.json      generated worker key + session secret, back office password hash
     setup-code.txt   one-time code for creating the back office password (deleted once used)
+    remote.json      only on a scanner-only machine: the server it reports to, and that server's key;
+                     also the public copy this machine carries the flight list to, and its key
     logs/            server and scanner logs
 
 Hosted deployments can point GOWILD_DATA_DIR / GOWILD_DB_PATH somewhere else and pass
 GOWILD_WORKER_KEY / GOWILD_ADMIN_PASSWORD as environment variables instead.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -23,6 +27,8 @@ DATA_DIR = Path(os.environ.get("GOWILD_DATA_DIR") or APP_DIR / "data")
 DB_PATH = Path(os.environ.get("GOWILD_DB_PATH") or DATA_DIR / "gowild.db")
 CONFIG_PATH = DATA_DIR / "config.json"
 SETUP_CODE_PATH = DATA_DIR / "setup-code.txt"
+REMOTE_PATH = DATA_DIR / "remote.json"
+MIRROR_KEY_HASH_PATH = APP_DIR / "deploy" / "mirror" / "relay-key.sha256"
 LOG_DIR = DATA_DIR / "logs"
 
 _lock = threading.Lock()
@@ -67,6 +73,104 @@ def update(**values) -> dict:
                 cfg[key] = value
         _write(cfg)
         return cfg
+
+
+def _read_remote() -> dict:
+    try:
+        cfg = json.loads(REMOTE_PATH.read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _write_remote(cfg: dict) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = REMOTE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), "utf-8")
+    os.replace(tmp, REMOTE_PATH)
+
+
+def _usable_url(value) -> str:
+    url = str(value or "").rstrip("/")
+    return url if url.startswith(("https://", "http://127.0.0.1", "http://localhost")) else ""
+
+
+def remote() -> dict | None:
+    """Where this machine's scanner reports when the server runs on another machine:
+    {"server": "https://...", "worker_key": "..."} from remote.json, or None when the
+    server is on this machine."""
+    cfg = _read_remote()
+    server = _usable_url(cfg.get("server"))
+    key = str(cfg.get("worker_key") or "")
+    if not key or not server:
+        return None
+    return {"server": server, "worker_key": key}
+
+
+def save_remote(server: str, key: str) -> None:
+    cfg = _read_remote()
+    cfg.update(server=server.rstrip("/"), worker_key=key)
+    _write_remote(cfg)
+
+
+# ── the public copy ──────────────────────────────────────────────────────────
+#
+# A "public copy" is this same server started with GOWILD_MIRROR=1 on a host the public can
+# reach. It has no back office and takes no scanners: it only shows the flight list it is
+# handed. A carrier (mirror_relay.py) on the scanning PC brings that list from the private
+# server and takes the usage counts back, so the two servers never talk to each other.
+
+def mirror_mode() -> bool:
+    return os.environ.get("GOWILD_MIRROR", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def mirror_target() -> dict | None:
+    """The public copy this machine feeds: {"url": "https://...", "key": "..."}, or None."""
+    cfg = _read_remote()
+    url = _usable_url(cfg.get("mirror"))
+    key = str(cfg.get("mirror_key") or "")
+    return {"url": url, "key": key} if url and key else None
+
+
+def save_mirror(url: str | None = None, key: str | None = None) -> None:
+    cfg = _read_remote()
+    if url is not None:
+        cfg["mirror"] = url.rstrip("/")
+    if key is not None:
+        cfg["mirror_key"] = key
+    _write_remote(cfg)
+
+
+def key_fingerprint(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def mirror_key_hash() -> str | None:
+    """The fingerprint (SHA-256) of the carrier's key. The public copy holds only this, in
+    GOWILD_MIRROR_KEY_SHA256 or in the file kept with the code; the key itself stays on the
+    PC that runs the carrier. So nothing secret lives on the public host, and the fingerprint
+    is safe to publish: it cannot be turned back into the key."""
+    text = os.environ.get("GOWILD_MIRROR_KEY_SHA256") or ""
+    if not text:
+        try:
+            text = MIRROR_KEY_HASH_PATH.read_text("utf-8")
+        except OSError:
+            return None
+    for line in text.splitlines():
+        value = line.strip().lower()
+        if value and not value.startswith("#"):
+            ok = len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+            return value if ok else None
+    return None
+
+
+def mirror_key_ok(key: str) -> bool:
+    """Is this the carrier's key? Short keys are refused outright: with the fingerprint
+    public, only a long random key is safe."""
+    expected = mirror_key_hash()
+    if not expected or not isinstance(key, str) or not 32 <= len(key) <= 200:
+        return False
+    return hmac.compare_digest(key_fingerprint(key), expected)
 
 
 def worker_key() -> str:

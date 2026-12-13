@@ -11,6 +11,7 @@ The app is free; it only asks for an optional donation.
 | Server | `server.py`, `cache.py`, `config.py` | Stores what the scanners find and serves everything above. |
 | Scanner on this PC | `local_scanner.py` | Asks the server what to search next and runs those searches. |
 | Launcher | `run_local.py` | Starts the server and the scanner, and restarts either if it stops. |
+| Carrier | `mirror_relay.py` | Takes the flight list to a public copy and brings usage counts back. |
 | Older scanners | `actions_scanner.py`, `pi_scanner.py` | GitHub Actions and Raspberry Pi workers. They still work. |
 
 ## Running it on a Windows PC
@@ -46,6 +47,68 @@ That adds a task called "GoWild Scanner" that runs as you, with no window. Stop 
 it with `Stop-ScheduledTask "GoWild Scanner"` and `Start-ScheduledTask "GoWild Scanner"`,
 or take it away with `install-task.ps1 -Remove`. Logs are in `data\logs`.
 
+## Serving the public from a Raspberry Pi
+
+The scanning PC and the machine the public reaches can be two machines with a wall
+between them: the PC only scans and sends what it finds out; the Pi holds the data and
+serves the app; the Pi never connects to the PC.
+
+From the scanning PC, one command (Git Bash) copies the program to the Pi over SSH, runs
+the installer there and saves the scanner link on the PC:
+
+```bash
+tar -czf - server.py backoffice.py cache.py config.py requirements.txt static deploy \
+  | ssh <user>@<pi> 'd=$(mktemp -d) && trap "rm -rf $d" EXIT && tar -xzf - -C "$d" && sudo bash "$d/deploy/pi/install.sh" --print-link' \
+  | .venv/Scripts/python deploy/pi/save_link.py
+```
+
+Run the same command again to update the Pi; its data in `/var/lib/gowild` is kept.
+`deploy/pi/install.sh` explains itself at the top. In short:
+
+- The server runs as its own locked-down service: no admin rights, it cannot open a
+  connection to anything, and it sees none of the machine's other files. Add
+  `--check-fence` to have the installer test that and print the result.
+- The link is `https://<pi-name>.<tailnet>.ts.net`, private to your Tailscale devices.
+  Add `--funnel` to open it to the public with Tailscale Funnel. Other Tailscale forwards
+  on the machine are left alone: only HTTPS port 443 is used, and only if it is free.
+- Through a public link people get the app only. The back office (`/admin`) and the
+  scanners' API answer just to people signed in to your Tailscale network.
+
+On the PC, `data\remote.json` (`{"server": "https://...", "worker_key": "..."}`) switches
+`run_local.py` to scanner-only: nothing on the PC listens any more, and the scanner
+reports to that server. `deploy/pi/save_link.py` writes that file from the installer's
+output. Delete the file to go back to running everything on the PC.
+
+## A public copy on a web host
+
+The server that holds your data does not have to be the one the public visits. A **public
+copy** is the same code started with `GOWILD_MIRROR=1` (the `Dockerfile` does this): it
+serves the app and the flight list it is handed, and nothing else. It has no back office
+and takes no scanners, so `/admin` and the scanners' API answer "not found" there.
+
+A **carrier** on the scanning PC keeps it up to date. Every 30 seconds it asks the private
+server what has been checked since last time, hands that to the public copy, and brings
+back what people did there (lookup counts, pop-up counts, which cities they are looking
+at). Every connection starts from the PC: the private server and the public copy never
+talk to each other, and nothing connects in to the PC.
+
+```powershell
+.venv\Scripts\python mirror_relay.py --setup https://your-site.example.com
+```
+
+That saves the address and a new key in `data\remote.json`, and writes the key's
+fingerprint to `deploy/mirror/relay-key.sha256`. Commit that file and deploy the
+`Dockerfile` on the host. The host needs no settings and holds no secret: it knows only
+the fingerprint, which cannot be turned back into the key. `run_local.py` starts the
+carrier from then on (log: `data\logs\relay.log`), and the back office shows a "Public
+site" line with how long ago the public copy was brought up to date.
+
+- A host without a disk forgets everything when it restarts. The carrier notices and
+  hands it the whole list again, and usage it has already brought home is not lost.
+- `python mirror_relay.py --new-key` replaces the key. Commit and deploy the new
+  fingerprint afterwards; the old key stops working when the host has it.
+- `python mirror_relay.py --once` does one trip and says how it went.
+
 ## The back office
 
 Open `/admin`. The first time, it asks for the one-time code in `data\setup-code.txt`
@@ -53,6 +116,11 @@ and lets you choose a password. Forgot the password? Run `reset-password.bat`.
 
 - **Scanner** is off until you switch it on there. When Frontier's site refuses a
   search, the scanner stops and waits (10 minutes, then longer each time).
+- **Pace**: popular routes are checked every 5 minutes. When someone looks up a city in
+  the app, that city's other routes go to the front of the line and are checked again
+  every 30 to 60 minutes for the next hour. Everything else is checked in the background,
+  longest wait first. The app shows when each flight was last checked and links to
+  Frontier's site for anything newer.
 - **Donations**: paste your donation link. Until there is one, the app never asks.
   The pop-up appears after a person's 4th lookup, then their 10th, 20th, 30th and so on.
 
@@ -71,11 +139,13 @@ counts, donations, settings), `config.json` (generated keys and the password has
 
 The tests never contact Frontier. The demo runs on `http://127.0.0.1:8010` with made-up
 numbers in a separate folder, so you can look around without touching real data.
+`tests\demo_server.py --public` adds a public copy on port 8011, and `--carry` does one
+trip of the carrier between the two.
 
-## Hosted copy
+## Hosting the whole thing
 
-`Dockerfile` runs just the server. Set `GOWILD_WORKER_KEY` (shared with the scanners) and,
-to use the back office there, `GOWILD_ADMIN_PASSWORD`. Behind the host's own proxy, also
-set `FORWARDED_ALLOW_IPS=*` so sign-in limits and counts apply per visitor instead of to
-everyone at once. Without a persistent disk the hosted copy forgets its data on every
-restart.
+The `Dockerfile` builds a public copy (above). To run the full server on a host instead,
+set `GOWILD_MIRROR=0` there, plus `GOWILD_WORKER_KEY` (shared with the scanners) and, to
+use the back office, `GOWILD_ADMIN_PASSWORD`. Behind the host's own proxy, also set
+`FORWARDED_ALLOW_IPS=*` so sign-in limits and counts apply per visitor instead of to
+everyone at once. Without a persistent disk it forgets its data on every restart.

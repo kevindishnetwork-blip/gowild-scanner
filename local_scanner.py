@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-GoWild local scanner: runs on the same PC as the server.
+GoWild local scanner: runs on this PC and works for a GoWild Scanner server, which is
+usually on this PC too. run_local.py points it at another machine when data/remote.json
+names one (for example a Raspberry Pi that serves the public).
 
 It asks the server what to search next (popular routes on a short cycle, every other
 route on a longer one, for today and tomorrow), runs those searches with the project's

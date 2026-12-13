@@ -17,7 +17,9 @@ from pathlib import Path
 
 _TMP = tempfile.mkdtemp(prefix="gowild-test-")
 os.environ["GOWILD_DATA_DIR"] = _TMP
-for _name in ("GOWILD_DB_PATH", "GOWILD_ADMIN_PASSWORD", "GOWILD_WORKER_KEY", "GOWILD_CACHE_TTL"):
+for _name in ("GOWILD_DB_PATH", "GOWILD_ADMIN_PASSWORD", "GOWILD_WORKER_KEY", "GOWILD_CACHE_TTL",
+              "GOWILD_PRIVATE", "GOWILD_PRIVATE_LOGINS", "GOWILD_MIN_PASSWORD", "GOWILD_SERVER",
+              "GOWILD_MIRROR", "GOWILD_MIRROR_KEY_SHA256", "GOWILD_MIRROR_EVERY"):
     os.environ.pop(_name, None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -209,6 +211,67 @@ class ScheduleTests(OfficeCase):
         self.assertEqual(tiers.count("popular"), 4)
         self.assertEqual(tiers.count("all"), 2 * (len(self.office.routes("app")[0]) - 2))
 
+    def test_a_city_someone_looked_up_goes_ahead_of_the_background(self):
+        self.office.set_markets(MARKETS)
+        self.office.update_settings({"popular_routes": 0})
+        self.office.record_lookup("LAS")
+        self.assertEqual(set(self.office.looking_at()), {"LAS"})
+        batch = self.take(4)                             # LAS has 2 routes x 2 days
+        self.assertEqual({(r["tier"], r["origin"]) for r in batch}, {("wanted", "LAS")})
+        self.assertEqual({r["tier"] for r in self.take(3)}, {"all"})
+
+    def test_popular_still_goes_first_when_a_city_is_being_looked_at(self):
+        self.office.set_markets(MARKETS)
+        popular = self.office.popular()
+        city = next(c for c in ("LAS", "LAX", "DEN") if all(origin != c for origin, _ in popular))
+        self.office.record_lookup(city)
+        batch = self.take(5)
+        self.assertEqual([r["tier"] for r in batch], ["popular"] * 3 + ["wanted"] * 2)   # 60% of 5, then the city
+        self.assertEqual({r["origin"] for r in batch[3:]}, {city})
+
+    def test_looked_up_cities_come_due_every_30_minutes_for_an_hour(self):
+        self.office.set_markets(MARKETS)
+        self.office.update_settings({"popular_routes": 0})
+        self.drain()
+        self.office.record_lookup("LAS")
+        self.assertEqual(self.take(), [])                # checked a moment ago
+        self.later(31)
+        batch = self.take(4)
+        self.assertEqual({(r["tier"], r["origin"]) for r in batch}, {("wanted", "LAS")})
+        self.finish(batch)
+        self.later(31)                                   # 62 minutes since anyone looked
+        self.assertEqual(self.office.looking_at(), {})
+        self.assertEqual({r["tier"] for r in self.drain()}, {"all"})
+
+    def test_app_is_told_when_its_city_is_being_rechecked(self):
+        self.office.set_markets(MARKETS)
+        self.assertFalse(self.office.rechecking("LAS"))  # nobody has looked it up
+        self.office.record_lookup("LAS")
+        self.assertFalse(self.office.rechecking("LAS"))  # no scanner has been heard from
+        self.take(1)
+        self.assertTrue(self.office.rechecking("LAS"))
+        self.assertFalse(self.office.rechecking("DEN"))
+        self.later(5)                                    # the scanner has gone quiet
+        self.assertFalse(self.office.rechecking("LAS"))
+        self.take(1)
+        self.assertTrue(self.office.rechecking("LAS"))
+        self.office.update_settings({"scanner_enabled": False})
+        self.assertFalse(self.office.rechecking("LAS"))
+
+    def test_scanner_view_shows_which_cities_are_being_looked_at(self):
+        self.office.set_markets(MARKETS)
+        self.office.update_settings({"popular_routes": 0})
+        self.office.record_lookup("LAS")
+        self.later(10)
+        view = self.office.scanner_view()
+        self.assertEqual(view["looking"], [{"origin": "LAS", "minutes_ago": 10.0}])
+        tiers = view["tiers"]
+        self.assertEqual(tiers["wanted"]["searches"], 4)
+        self.assertEqual(tiers["wanted"]["target_minutes"], 60)      # "every 30 to 60 minutes"
+        self.assertEqual(sum(t["searches"] for t in tiers.values()), 2 * len(self.office.routes("app")[0]))
+        self.assertEqual([c["origin"] for c in view["cities"] if c["looking"]], ["LAS"])
+        self.assertAlmostEqual(view["needed_per_minute"], 4 / 60)    # nothing popular, one small city
+
     def test_results_are_stored_and_sold_out_flights_disappear(self):
         self.office.set_markets(MARKETS)
         route = {"origin": "DEN", "destination": "LAS", "date": "2026-12-14"}
@@ -267,9 +330,10 @@ class ScheduleTests(OfficeCase):
         self.finish(batch, flights=[flight("DEN", "LAS", "2026-12-13")])
         view = self.office.scanner_view()
         tiers = view["tiers"]
-        total = tiers["popular"]["searches"] + tiers["all"]["searches"]
+        total = sum(t["searches"] for t in tiers.values())
         self.assertEqual(total, 2 * len(self.office.routes("app")[0]))
-        self.assertEqual(tiers["popular"]["on_time"] + tiers["all"]["on_time"], 6)
+        self.assertEqual(sum(t["on_time"] for t in tiers.values()), 6)
+        self.assertEqual(tiers["wanted"]["searches"], 0)             # nobody has looked anything up
         self.assertEqual(view["hour"]["searches"], 6)
         self.assertAlmostEqual(view["per_minute"], 12.0)   # 6 searches in 30 seconds
         self.assertGreater(view["sweep_minutes"], 0)
@@ -366,7 +430,9 @@ class HttpTests(unittest.TestCase):
     def test_2_state_settings_and_donations(self):
         c = self.client
         state = c.get("/api/admin/state").json()
-        self.assertEqual(set(state), {"usage", "donations", "scanner", "settings", "activity", "server"})
+        self.assertEqual(set(state), {"usage", "donations", "scanner", "public_copy", "settings",
+                                      "activity", "server"})
+        self.assertEqual(state["public_copy"], {"seconds_ago": None})
         self.assertEqual(c.post("/api/admin/settings", json={"tabs": 2}).status_code, 400)   # no header
         self.assertEqual(c.post("/api/admin/settings", json={"tabs": 99}, headers=self.admin).status_code, 400)
         saved = c.post("/api/admin/settings", json={"donate_url": "https://example.com/give"}, headers=self.admin)
@@ -464,6 +530,556 @@ def flight_data(*gowild_fares, origin="DEN", dest="LAS", date="2026-12-14"):
     data = {"journeys": [{"departureStation": origin, "arrivalStation": dest,
                           "departureDate": f"{date}T00:00:00", "flights": flights}]}
     return json.dumps(data).replace('"', "&quot;")
+
+
+class LookupReplyTests(unittest.TestCase):
+    def test_reply_carries_what_the_app_shows(self):
+        from fastapi.testclient import TestClient
+        import server
+        data = TestClient(server.app).get("/api/scan-all?origin=DEN&auto=1").json()
+        self.assertEqual(set(data["checked"]), {"routes", "newest", "oldest"})
+        self.assertIsInstance(data["rechecking"], bool)
+
+
+class PublicHostTests(unittest.TestCase):
+    """A server that the public can reach keeps the back office and the scanners' API private."""
+
+    PUBLIC = {"X-Forwarded-For": "203.0.113.9", "Tailscale-Funnel-Request": "?1"}
+    PERSON = {"X-Forwarded-For": "100.64.0.7", "Tailscale-User-Login": "Owner@Example.com"}
+    TAGGED = {"X-Forwarded-For": "100.64.0.8"}          # a tagged device: Tailscale names no person
+
+    @classmethod
+    def setUpClass(cls):
+        from fastapi.testclient import TestClient
+        import server
+        cls.server = server
+        cls.client = TestClient(server.app)
+
+    def setUp(self):
+        self.server.PRIVATE_MODE = "tailscale"
+        self.server.PRIVATE_LOGINS = frozenset()
+
+    def tearDown(self):
+        self.server.PRIVATE_MODE = ""
+        self.server.PRIVATE_LOGINS = frozenset()
+
+    def test_who_may_use_the_private_paths(self):
+        allowed = self.server.private_request_allowed
+        self.assertFalse(allowed({"x-forwarded-for": "203.0.113.9", "tailscale-funnel-request": "?1"}))
+        self.assertFalse(allowed({"x-forwarded-for": "203.0.113.9"}))
+        self.assertFalse(allowed({"x-forwarded-for": "203.0.113.9", "tailscale-funnel-request": "?1",
+                                  "tailscale-user-login": "owner@example.com"}))
+        self.assertTrue(allowed({"x-forwarded-for": "100.64.0.7", "tailscale-user-login": "owner@example.com"}))
+        self.assertTrue(allowed({}))                     # made on the machine itself
+        self.server.PRIVATE_LOGINS = frozenset({"owner@example.com"})
+        self.assertTrue(allowed({"x-forwarded-for": "100.64.0.7", "tailscale-user-login": "Owner@Example.com"}))
+        self.assertFalse(allowed({"x-forwarded-for": "100.64.0.7", "tailscale-user-login": "other@example.com"}))
+
+    def test_the_public_gets_the_app_but_not_the_back_office_or_scanner_api(self):
+        c = self.client
+        key = {"X-Worker-Key": config.worker_key()}
+        for who in (self.PUBLIC, self.TAGGED):
+            for path in ("/admin", "/api/admin/session", "/api/admin/state", "/api/admin/export.csv?what=usage",
+                         "/static/admin.js"):
+                self.assertEqual(c.get(path, headers=who).status_code, 404, (path, who))
+            self.assertEqual(c.post("/api/admin/login", json={"password": "x"}, headers=who).status_code, 404)
+            self.assertEqual(c.post("/api/admin/setup", json={"code": "x", "password": "x"}, headers=who).status_code, 404)
+            self.assertEqual(c.post("/api/worker/next", json={"worker_id": "w"}, headers={**who, **key}).status_code, 404)
+            self.assertEqual(c.post("/api/worker/submit", json={"flights": []}, headers={**who, **key}).status_code, 404)
+        for path in ("/", "/landing", "/health", "/api/config", "/api/cities", "/api/scan-all?origin=DEN&auto=1",
+                     "/static/manifest.json", "/sw.js"):
+            self.assertEqual(c.get(path, headers=self.PUBLIC).status_code, 200, path)
+        self.assertEqual(c.post("/api/event", json={"kind": "prompt_shown"}, headers=self.PUBLIC).status_code, 204)
+
+    def test_your_own_people_and_the_machine_itself_still_get_in(self):
+        c = self.client
+        key = {"X-Worker-Key": config.worker_key()}
+        self.assertEqual(c.get("/admin", headers=self.PERSON).status_code, 200)
+        self.assertEqual(c.get("/api/admin/session", headers=self.PERSON).status_code, 200)
+        self.assertEqual(c.get("/static/admin.js", headers=self.PERSON).status_code, 200)
+        self.assertEqual(c.post("/api/worker/next", json={"worker_id": "w"}, headers={**self.PERSON, **key}).status_code, 200)
+        self.assertEqual(c.post("/api/worker/next", json={"worker_id": "w"}, headers=self.PERSON).status_code, 401)
+        self.assertEqual(c.get("/api/admin/session").status_code, 200)       # no proxy in between
+
+    def test_only_listed_people_when_a_list_is_given(self):
+        self.server.PRIVATE_LOGINS = frozenset({"owner@example.com"})
+        self.assertEqual(self.client.get("/api/admin/session", headers=self.PERSON).status_code, 200)
+        other = {"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "staff@example.com"}
+        self.assertEqual(self.client.get("/api/admin/session", headers=other).status_code, 404)
+
+    def test_off_by_default(self):
+        self.server.PRIVATE_MODE = ""
+        self.assertEqual(self.client.get("/api/admin/session", headers=self.PUBLIC).status_code, 200)
+
+
+class ScannerOnlyTests(unittest.TestCase):
+    """This PC runs only the scanner when the server lives on another machine."""
+
+    def setUp(self):
+        self.path = Path(_TMP) / f"remote-{self.id().split('.')[-1]}.json"
+        self.saved = config.REMOTE_PATH
+        config.REMOTE_PATH = self.path
+
+    def tearDown(self):
+        config.REMOTE_PATH = self.saved
+
+    def test_no_file_means_the_server_is_here(self):
+        import run_local
+        self.assertIsNone(config.remote())
+        children, what = run_local.planned_children("python", {})
+        self.assertEqual([name for name, _args, _env in children], ["server", "scanner"])
+        self.assertTrue(children[1][2]["GOWILD_SERVER"].startswith("http://127.0.0.1:"))
+        self.assertNotIn("GOWILD_WORKER_KEY", children[1][2])
+        self.assertIn("uvicorn", children[0][1])
+
+    def test_a_remote_server_means_scanner_only_with_its_key(self):
+        import run_local
+        config.save_remote("https://pi.example.ts.net/", "key-123")
+        self.assertEqual(config.remote(), {"server": "https://pi.example.ts.net", "worker_key": "key-123"})
+        children, what = run_local.planned_children("python", {"PATH": "x"})
+        self.assertEqual([name for name, _args, _env in children], ["scanner"])
+        env = children[0][2]
+        self.assertEqual(env["GOWILD_SERVER"], "https://pi.example.ts.net")
+        self.assertEqual(env["GOWILD_WORKER_KEY"], "key-123")
+        self.assertIn("scanner only", what)
+        self.assertNotIn("key-123", what)
+
+    def test_a_bad_file_is_ignored(self):
+        for text in ("not json", '{"server": "http://example.com", "worker_key": "k"}',
+                     '{"server": "https://pi.example.ts.net"}', '{"worker_key": "k"}'):
+            self.path.write_text(text, "utf-8")
+            self.assertIsNone(config.remote(), text)
+
+    def test_password_length_rule_can_be_lowered_but_not_below_six(self):
+        import backoffice
+        for value, expected in ((None, 10), ("6", 6), ("3", 6), ("12", 12), ("abc", 10), ("", 10)):
+            if value is None:
+                os.environ.pop("GOWILD_MIN_PASSWORD", None)
+            else:
+                os.environ["GOWILD_MIN_PASSWORD"] = value
+            try:
+                self.assertEqual(backoffice._min_password(), expected, value)
+            finally:
+                os.environ.pop("GOWILD_MIN_PASSWORD", None)
+
+
+class PublicCopyCase(unittest.TestCase):
+    """A private server ("home") and a public copy, each with its own database, and the
+    carrier that goes between them. Nothing here touches the network: the carrier's requests
+    are handed straight to the two back offices, through JSON, as they would arrive."""
+
+    DAY = "2026-12-13"
+
+    def setUp(self):
+        self.name = self.id().split(".")[-1]
+        self.clock = datetime(2026, 12, 13, 18, 0, tzinfo=timezone.utc)
+        self.home = self.office("home")
+        self.public = self.office("public", mirror=True)
+        self.sent = []
+        import mirror_relay
+        self.carrier = mirror_relay.Carrier("https://home.example", "worker-key",
+                                            "https://public.example", "m" * 43, send=self.send)
+
+    def office(self, name, mirror=False):
+        office = BackOffice(db_path=os.path.join(_TMP, f"{name}-{self.name}.db"), mirror=mirror)
+        office.now = lambda: self.clock
+        office.day = lambda offset=0: (datetime(2026, 12, 13) + timedelta(days=offset)).strftime("%Y-%m-%d")
+        return office
+
+    def send(self, url, payload, headers, timeout):
+        payload = json.loads(json.dumps(payload))
+        self.sent.append(url.rsplit("/", 1)[-1])
+        if url == "https://home.example/api/worker/export":
+            reply = self.home.mirror_export(payload.get("after"), payload.get("dataset") or "",
+                                            payload.get("limit"))
+        elif url == "https://home.example/api/worker/usage":
+            reply = self.home.mirror_usage(payload["source"], payload["usage"], payload["looking"])
+        elif url == "https://public.example/api/mirror/sync":
+            reply = self.public.mirror_apply(payload)
+        else:
+            raise AssertionError(url)
+        return json.loads(json.dumps(reply))
+
+    def later(self, minutes):
+        self.clock += timedelta(minutes=minutes)
+
+    def scan(self, origin, dest, numbers=(), date=None):
+        """The scanner at home checks one route and finds these flights."""
+        date = date or self.DAY
+        self.home.record_results("pc", [{
+            "origin": origin, "destination": dest, "date": date, "status": "ok",
+            "flights": [flight(origin, dest, date, n) for n in numbers]}], seconds=5)
+
+    def shown(self, office, origin="DEN", date=None):
+        """What the app would list, and when it says the city was last checked."""
+        flights = office.cache.get_flights(origin, date or self.DAY, max_age_minutes=600)
+        return (sorted((f["destination"], f["flight_number"], f["scanned_at"]) for f in flights),
+                office.cache.scan_summary(origin, date or self.DAY))
+
+
+class PublicCopyTests(PublicCopyCase):
+    def test_the_public_copy_shows_the_same_flights_and_check_times(self):
+        self.scan("DEN", "LAS", ["F9 1", "F9 2"])
+        self.scan("DEN", "LAX")                              # checked, nothing found
+        self.scan("LAS", "DEN", ["F9 3"])
+        result = self.carrier.round_trip()
+        self.assertEqual((result["routes"], result["flights"], result["from_scratch"]), (3, 3, True))
+        self.assertEqual(self.shown(self.public), self.shown(self.home))
+        self.assertEqual(self.shown(self.public)[1]["routes"], 2)
+        self.assertEqual(len(self.shown(self.public)[0]), 2)
+        self.assertEqual(self.shown(self.public, "LAS"), self.shown(self.home, "LAS"))
+
+    def test_only_what_changed_travels_and_sold_out_flights_go(self):
+        self.scan("DEN", "LAS", ["F9 1", "F9 2"])
+        self.scan("DEN", "LAX", ["F9 9"])
+        self.carrier.round_trip()
+        self.assertEqual(self.carrier.round_trip()["routes"], 0)
+        self.later(5)
+        self.scan("DEN", "LAS", ["F9 2"])                    # F9 1 has sold out
+        result = self.carrier.round_trip()
+        self.assertEqual((result["routes"], result["flights"], result["from_scratch"]), (1, 1, False))
+        self.assertEqual(self.shown(self.public), self.shown(self.home))
+        self.assertEqual([f[:2] for f in self.shown(self.public)[0]], [("LAS", "F9 2"), ("LAX", "F9 9")])
+
+    def test_a_long_list_goes_in_pieces(self):
+        for i, dest in enumerate(("LAS", "LAX", "MCO", "ATL", "PHX")):
+            self.scan("DEN", dest, [f"F9 {i}"])
+        self.carrier.piece = 2
+        result = self.carrier.round_trip()
+        self.assertEqual((result["routes"], result["flights"]), (5, 5))
+        self.assertEqual(self.sent.count("export"), 3)
+        self.assertEqual(self.shown(self.public), self.shown(self.home))
+
+    def test_a_restarted_public_copy_is_given_the_whole_list_again(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.scan("DEN", "LAX", ["F9 2"])
+        self.carrier.round_trip()
+        self.public = self.office("public-again", mirror=True)   # a free host forgets everything
+        self.assertEqual(self.shown(self.public)[0], [])
+        self.scan("DEN", "MCO", ["F9 3"])
+        result = self.carrier.round_trip()                   # the carrier still thinks it is up to date
+        self.assertEqual((result["routes"], result["from_scratch"]), (3, True))
+        self.assertEqual(self.shown(self.public), self.shown(self.home))
+
+    def test_a_new_database_at_home_starts_the_public_copy_over(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.carrier.round_trip()
+        self.home = self.office("home-again")
+        self.scan("DEN", "LAX", ["F9 2"])
+        self.carrier.round_trip()
+        self.assertEqual([f[:2] for f in self.shown(self.public)[0]], [("LAX", "F9 2")])
+        self.assertEqual(self.shown(self.public), self.shown(self.home))
+
+    def test_an_update_that_is_out_of_step_is_refused(self):
+        self.scan("DEN", "LAS", ["F9 1"])
+        self.carrier.round_trip()
+        before = self.shown(self.public)
+        state = self.public.mirror_state()
+        reply = self.public.mirror_apply({
+            "dataset": state["dataset"], "after": state["cursor"] + 7, "cursor": state["cursor"] + 9,
+            "reset": False, "routes": [{"origin": "DEN", "destination": "LAS", "date": self.DAY,
+                                         "scanned_at": "2026-12-13T18:00:00+00:00", "flights": []}]})
+        self.assertFalse(reply["applied"])
+        self.assertEqual(reply["cursor"], state["cursor"])
+        self.assertEqual(self.shown(self.public), before)
+
+    def test_junk_handed_to_the_public_copy_is_dropped(self):
+        at = "2026-12-13T18:00:00+00:00"
+        good = flight("DEN", "LAS", self.DAY, "F9 1")
+        reply = self.public.mirror_apply({"dataset": "d1", "after": 0, "cursor": 5, "reset": True, "routes": [
+            {"origin": "DEN", "destination": "LAS", "date": self.DAY, "scanned_at": at,
+             "flights": [good, "nope", dict(good, flight_number="X" * 500, gowild_fare="<b>", stops="2")]},
+            {"origin": "den", "destination": "LAS", "date": self.DAY, "scanned_at": at, "flights": [good]},
+            {"origin": "DEN", "destination": "LAX", "date": "tomorrow", "scanned_at": at, "flights": [good]},
+            {"origin": "DEN", "destination": "MCO", "date": self.DAY, "scanned_at": "soon", "flights": [good]},
+            "nope", None,
+        ]})
+        self.assertTrue(reply["applied"])
+        flights = self.public.cache.get_flights("DEN", self.DAY, max_age_minutes=600)
+        self.assertEqual({f["destination"] for f in flights}, {"LAS"})
+        self.assertEqual(sorted(len(f["flight_number"]) for f in flights), [4, 60])
+        odd = next(f for f in flights if len(f["flight_number"]) == 60)
+        self.assertEqual((odd["gowild_fare"], odd["stops"]), (None, 0))
+        self.assertEqual(self.public.cache.route_count(), 1)
+
+    def test_what_people_do_on_the_public_copy_is_counted_at_home_once(self):
+        self.assertEqual(self.home.public_copy_view(), {"seconds_ago": None})   # never fed one
+        for _ in range(3):
+            self.public.record_lookup("DEN", "device-aaaaaaaa")
+        self.public.record_lookup("LAS", "device-bbbbbbbb")
+        self.public.record_event("prompt_shown")
+        result = self.carrier.round_trip()
+        self.assertEqual((result["lookups"], result["events"]), (4, 1))
+        usage = self.home.usage()
+        self.assertEqual(usage["today"], {"lookups": 4, "people": 2})
+        self.assertEqual(usage["top_origins"][0], {"origin": "DEN", "lookups": 3})
+        self.assertEqual(usage["prompt_30d"]["prompt_shown"], 1)
+        self.assertEqual(self.carrier.round_trip()["lookups"], 0)        # the same totals again
+        self.assertEqual(self.home.public_copy_view(), {"seconds_ago": 0})
+        self.later(10)
+        self.assertEqual(self.home.public_copy_view(), {"seconds_ago": 600})
+        self.assertEqual(self.home.usage()["today"], {"lookups": 4, "people": 2})
+        self.public.record_lookup("DEN", "device-aaaaaaaa")
+        self.public.record_lookup("DEN", "device-cccccccc")
+        self.assertEqual(self.carrier.round_trip()["lookups"], 2)
+        self.assertEqual(self.home.usage()["today"], {"lookups": 6, "people": 3})
+
+    def test_counts_carry_on_after_the_public_copy_restarts(self):
+        self.home.record_lookup("DEN", "device-at-home-1")               # looked up on the private link
+        for _ in range(3):
+            self.public.record_lookup("DEN", "device-aaaaaaaa")
+        self.carrier.round_trip()
+        self.public = self.office("public-again", mirror=True)           # its counters start from zero
+        for _ in range(2):
+            self.public.record_lookup("DEN", "device-aaaaaaaa")
+        self.carrier.round_trip()
+        self.assertEqual(self.home.usage()["today"], {"lookups": 6, "people": 2})
+
+    def test_a_city_looked_up_on_the_public_copy_moves_up_the_line_at_home(self):
+        self.home.set_markets(MARKETS)
+        self.home.update_settings({"scanner_enabled": True, "popular_routes": 0})
+        self.public.record_lookup("LAS", "device-aaaaaaaa")
+        self.assertEqual(self.carrier.round_trip()["cities"], 1)
+        self.assertEqual(set(self.home.looking_at()), {"LAS"})
+        batch = self.home.next_batch("pc", 4)["routes"]
+        self.assertEqual({(r["tier"], r["origin"]) for r in batch}, {("wanted", "LAS")})
+
+    def test_the_public_copy_says_when_a_city_is_being_rechecked(self):
+        self.home.set_markets(MARKETS)
+        self.home.update_settings({"scanner_enabled": True})
+        self.public.record_lookup("LAS", "device-aaaaaaaa")
+        self.carrier.round_trip()
+        self.assertFalse(self.public.rechecking("LAS"))      # no scanner has been heard from at home
+        self.home.next_batch("pc", 1)
+        self.carrier.round_trip()
+        self.assertTrue(self.public.rechecking("LAS"))
+        self.assertFalse(self.public.rechecking("DEN"))      # nobody looked DEN up
+        self.later(6)                                        # the carrier has gone quiet
+        self.assertFalse(self.public.rechecking("LAS"))
+        self.home.next_batch("pc", 1)
+        self.home.update_settings({"scanner_enabled": False})
+        self.carrier.round_trip()
+        self.assertFalse(self.public.rechecking("LAS"))
+
+    def test_the_public_copy_follows_the_settings_the_app_shows_and_no_others(self):
+        self.home.update_settings({"donate_url": "https://example.com/give", "donate_amount": 20,
+                                   "max_age_minutes": 90, "tabs": 6, "scanner_enabled": True})
+        self.carrier.round_trip()
+        s = self.public.settings()
+        self.assertEqual((s["donate_url"], s["donate_amount"], s["max_age_minutes"]),
+                         ("https://example.com/give", 20, 90))
+        self.assertEqual((s["tabs"], s["scanner_enabled"]), (4, False))
+
+    def test_usage_reports_are_checked_before_they_are_counted(self):
+        with self.assertRaises(ValueError):
+            self.home.mirror_usage("not a source!", {})
+        added = self.home.mirror_usage("copy-1", {
+            self.DAY: {"lookups": {"DEN": 2, "XNA": 5, "den": 5, "LAS": -3, "LAX": "7", "MCO": True},
+                       "devices": {"0123456789abcdef": 2, "short": 9, "ZZZZZZZZZZZZZZZZ": 9},
+                       "events": {"prompt_shown": 1, "made_up": 4}},
+            "2026-11-01": {"lookups": {"DEN": 50}},          # far too old
+            "2027-01-01": {"lookups": {"DEN": 50}},          # not here yet
+            "whenever": {"lookups": {"DEN": 50}},
+        }, {"LAS": "2026-12-13T17:50:00+00:00", "XNA": "2026-12-13T17:50:00+00:00",
+            "DEN": "2026-12-13T09:00:00+00:00", "LAX": "soon", "MCO": "2026-12-13T23:00:00+00:00"})
+        self.assertEqual(added, {"lookups": 2, "device_lookups": 2, "events": 1, "cities": 2})
+        self.assertEqual(self.home.usage()["today"], {"lookups": 2, "people": 1})
+        looking = self.home.looking_at()
+        self.assertEqual(set(looking), {"LAS", "MCO"})
+        self.assertEqual(looking["MCO"], "2026-12-13T18:00:00+00:00")   # a time still to come is "now"
+
+    def test_the_public_copy_goes_by_the_private_servers_clock(self):
+        public = BackOffice(db_path=os.path.join(_TMP, f"clock-{self.name}.db"), mirror=True)
+        public.now = lambda: datetime(2026, 12, 14, 3, 0, tzinfo=timezone.utc)   # 9 pm in Chicago
+        public.mirror_apply({"clock": {"utc_offset": -360}})
+        self.assertEqual((public.day(), public.day(1)), ("2026-12-13", "2026-12-14"))
+        public.mirror_apply({"clock": {"utc_offset": 99999}})            # nonsense is ignored
+        self.assertEqual(public.day(), "2026-12-13")
+        again = BackOffice(db_path=os.path.join(_TMP, f"clock-{self.name}.db"), mirror=True)
+        again.now = public.now
+        self.assertEqual(again.day(), "2026-12-13")                      # remembered across a restart
+
+
+class PublicCopyHttpTests(unittest.TestCase):
+    """The same server, started as a public copy: flights and the app, nothing else."""
+
+    KEY = "k" * 43
+
+    @classmethod
+    def setUpClass(cls):
+        from fastapi.testclient import TestClient
+        import server
+        cls.server = server
+        cls.client = TestClient(server.app)
+
+    def setUp(self):
+        self.server.MIRROR = self.server.office.mirror = True
+        os.environ["GOWILD_MIRROR_KEY_SHA256"] = config.key_fingerprint(self.KEY)
+
+    def tearDown(self):
+        self.server.MIRROR = self.server.office.mirror = False
+        self.server.office._utc_offset = None
+        os.environ.pop("GOWILD_MIRROR_KEY_SHA256", None)
+
+    def test_it_has_no_back_office_and_takes_no_scanners(self):
+        c, worker = self.client, {"X-Worker-Key": config.worker_key()}
+        for path in ("/admin", "/api/admin/session", "/api/admin/state", "/static/admin.js",
+                     "/static/admin.html", "/api/worker/status"):
+            self.assertEqual(c.get(path, headers=worker).status_code, 404, path)
+        for path in ("/api/worker/next", "/api/worker/report", "/api/worker/submit",
+                     "/api/worker/export", "/api/worker/usage", "/api/admin/login", "/api/admin/setup"):
+            self.assertEqual(c.post(path, json={}, headers=worker).status_code, 404, path)
+
+    def test_the_app_still_works(self):
+        c = self.client
+        for path in ("/", "/landing", "/api/config", "/api/cities", "/api/scan-all?origin=DEN&auto=1",
+                     "/static/manifest.json"):
+            self.assertEqual(c.get(path).status_code, 200, path)
+        self.assertEqual(c.post("/api/event", json={"kind": "prompt_shown"}).status_code, 204)
+        health = c.get("/health").json()
+        self.assertEqual(health["status"], "ok")
+        self.assertIn("synced_at", health["public_copy"])
+
+    def test_only_the_carrier_can_hand_it_a_flight_list(self):
+        c = self.client
+        self.assertEqual(c.post("/api/mirror/sync", json={}).status_code, 401)
+        for wrong in ("x" * 43, "short", config.worker_key(), config.key_fingerprint(self.KEY)):
+            reply = c.post("/api/mirror/sync", json={}, headers={"X-Mirror-Key": wrong})
+            self.assertEqual(reply.status_code, 401, wrong[:6])
+        os.environ["GOWILD_MIRROR_KEY_SHA256"] = "not a fingerprint"
+        self.assertEqual(c.post("/api/mirror/sync", json={}, headers={"X-Mirror-Key": self.KEY}).status_code, 401)
+
+    def test_what_the_carrier_hands_over_is_what_the_app_gets(self):
+        c, key = self.client, {"X-Mirror-Key": self.KEY}
+        day = self.server.office.day(1)
+        at = datetime.now(tz=timezone.utc).isoformat()
+        state = c.post("/api/mirror/sync", json={}, headers=key).json()
+        self.assertFalse(state["applied"])
+        self.assertTrue(state["epoch"])
+
+        def lookups(state):
+            return sum(sum(d["lookups"].values()) for d in state["usage"].values())
+        before = lookups(state)
+        reply = c.post("/api/mirror/sync", headers=key, json={
+            "dataset": "home-1", "after": 0, "cursor": 12, "reset": True, "more": False,
+            "routes": [{"origin": "DEN", "destination": "LAS", "date": day, "scanned_at": at,
+                        "flights": [dict(flight("DEN", "LAS", day, "F9 77"), scanned_at=at)]}],
+        }).json()
+        self.assertEqual((reply["applied"], reply["cursor"], reply["dataset"]), (True, 12, "home-1"))
+        data = c.get(f"/api/scan-all?origin=DEN&date={day}", headers={"X-GW-Device": "device-zzzzzzzz"}).json()
+        self.assertEqual([f["flight_number"] for f in data["flights"]], ["F9 77"])
+        self.assertEqual(data["checked"]["newest"], at)
+        self.assertEqual(c.get("/health").json()["public_copy"]["routes"], 1)
+        state = c.post("/api/mirror/sync", json={}, headers=key).json()   # the lookup above is reported
+        self.assertEqual(lookups(state), before + 1)
+        self.assertIn("DEN", state["looking"])
+
+    def test_a_private_server_is_not_fed_this_way_but_serves_the_carrier(self):
+        self.server.MIRROR = self.server.office.mirror = False
+        c, worker = self.client, {"X-Worker-Key": config.worker_key()}
+        self.assertEqual(c.post("/api/mirror/sync", json={}, headers={"X-Mirror-Key": self.KEY}).status_code, 404)
+        self.assertEqual(c.post("/api/worker/export", json={}).status_code, 401)
+        export = c.post("/api/worker/export", json={"after": 0}, headers=worker).json()
+        self.assertTrue(export["reset"] and export["dataset"])
+        self.assertEqual(set(export["settings"]), {"max_age_minutes", "donate_url", "donate_amount", "donate_prompt"})
+        self.assertIn("utc_offset", export["clock"])
+        self.assertEqual(c.post("/api/worker/usage", json={"source": "copy-1", "usage": {}}, headers=worker).json()["status"], "ok")
+        self.assertEqual(c.post("/api/worker/usage", json={"source": "", "usage": {}}, headers=worker).status_code, 400)
+        self.assertNotIn("public_copy", c.get("/health").json())
+
+
+class CarrierSetupTests(unittest.TestCase):
+    """Choosing a public copy on the scanning PC: the key stays here, only its fingerprint goes out."""
+
+    def setUp(self):
+        name = self.id().split(".")[-1]
+        self.saved = (config.REMOTE_PATH, config.MIRROR_KEY_HASH_PATH)
+        config.REMOTE_PATH = Path(_TMP) / f"remote-{name}.json"
+        config.MIRROR_KEY_HASH_PATH = Path(_TMP) / f"mirror-{name}" / "relay-key.sha256"
+
+    def tearDown(self):
+        config.REMOTE_PATH, config.MIRROR_KEY_HASH_PATH = self.saved
+
+    def run_setup(self, *args):
+        import contextlib
+        import io
+        import mirror_relay
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = mirror_relay.main(list(args))
+        return code, out.getvalue()
+
+    def test_setup_makes_a_key_and_publishes_only_its_fingerprint(self):
+        self.assertIsNone(config.mirror_target())
+        self.assertFalse(config.mirror_key_ok("k" * 43))             # nothing to compare with yet
+        code, said = self.run_setup("--setup", "https://public.example.com/")
+        self.assertEqual(code, 0)
+        target = config.mirror_target()
+        self.assertEqual(target["url"], "https://public.example.com")
+        self.assertGreaterEqual(len(target["key"]), 43)
+        self.assertNotIn(target["key"], said)
+        published = config.MIRROR_KEY_HASH_PATH.read_text("utf-8")
+        self.assertNotIn(target["key"], published)
+        self.assertEqual(config.mirror_key_hash(), config.key_fingerprint(target["key"]))
+        self.assertTrue(config.mirror_key_ok(target["key"]))
+        self.assertFalse(config.mirror_key_ok(target["key"][:-1] + "!"))
+        self.run_setup("--setup", "https://other.example.com")       # the key is kept
+        self.assertEqual(config.mirror_target(), {"url": "https://other.example.com", "key": target["key"]})
+        code, said = self.run_setup("--new-key")
+        self.assertNotEqual(config.mirror_target()["key"], target["key"])
+        self.assertFalse(config.mirror_key_ok(target["key"]))
+        self.assertTrue(config.mirror_key_ok(config.mirror_target()["key"]))
+
+    def test_setup_turns_down_an_address_that_is_not_https(self):
+        code, _ = self.run_setup("--setup", "http://public.example.com")
+        self.assertEqual(code, 2)
+        self.assertIsNone(config.mirror_target())
+        self.assertFalse(config.MIRROR_KEY_HASH_PATH.exists())
+
+    def test_a_short_key_is_never_accepted_even_if_its_fingerprint_matches(self):
+        os.environ["GOWILD_MIRROR_KEY_SHA256"] = config.key_fingerprint("hunter2")
+        try:
+            self.assertFalse(config.mirror_key_ok("hunter2"))
+        finally:
+            os.environ.pop("GOWILD_MIRROR_KEY_SHA256", None)
+
+    def test_the_launcher_runs_the_carrier_next_to_the_scanner(self):
+        import run_local
+        config.save_remote("https://pi.example.ts.net/", "key-123")
+        config.save_mirror("https://public.example.com/", "m" * 43)
+        self.assertEqual(config.remote(), {"server": "https://pi.example.ts.net", "worker_key": "key-123"})
+        children, what = run_local.planned_children("python", {})
+        self.assertEqual([name for name, _args, _env in children], ["scanner", "relay"])
+        self.assertEqual(children[1][1], ["python", "mirror_relay.py"])
+        self.assertEqual(children[1][2]["GOWILD_SERVER"], "https://pi.example.ts.net")
+        self.assertIn("https://public.example.com", what)
+        self.assertNotIn("m" * 43, what)
+        config.save_remote("https://pi.example.ts.net/", "key-456")  # saving one keeps the other
+        self.assertEqual(config.mirror_target()["url"], "https://public.example.com")
+
+    def test_the_carrier_explains_what_is_wrong_in_plain_words(self):
+        import urllib.error
+        import mirror_relay
+
+        def refuse(code):
+            def send(url, payload, headers, timeout):
+                raise urllib.error.HTTPError(url, code, "x", None, None)
+            return send
+
+        for code, words in ((404, "not running the public-copy version"), (401, "refused this PC's key")):
+            carrier = mirror_relay.Carrier("https://home.example", "w", "https://public.example", "m" * 43,
+                                           send=refuse(code))
+            with self.assertRaises(mirror_relay.CarrierError) as caught:
+                carrier.round_trip()
+            self.assertIn(words, str(caught.exception))
+            self.assertIsNone(carrier.state)
+
+        def offline(url, payload, headers, timeout):
+            raise urllib.error.URLError("no route to host")
+        carrier = mirror_relay.Carrier("https://home.example", "w", "https://public.example", "m" * 43, send=offline)
+        with self.assertRaises(mirror_relay.CarrierError) as caught:
+            carrier.round_trip()
+        self.assertIn("Could not reach the public site", str(caught.exception))
 
 
 class FakePage:

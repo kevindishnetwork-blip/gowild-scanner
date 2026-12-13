@@ -12,6 +12,12 @@ import config
 DB_PATH = config.DB_PATH
 CACHE_TTL_MINUTES = 10
 
+FLIGHT_FIELDS = (
+    "origin", "destination", "date", "flight_number", "departure_time", "arrival_time",
+    "departure_utc", "arrival_utc", "duration", "stops", "stops_text", "gowild_fare",
+    "standard_fare", "economy_fare", "seats_remaining", "is_next_day", "scanned_at",
+)
+
 
 def connect(db_path: str) -> sqlite3.Connection:
     """Open the shared database the way every part of the app should."""
@@ -143,26 +149,78 @@ class FlightCache:
                 1 for f in flights
                 if f.get("origin") == origin and f.get("destination") == dest and f.get("date") == date
             )
-            conn.execute("""
-                INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(origin, destination, date)
-                DO UPDATE SET scanned_at=excluded.scanned_at, flight_count=excluded.flight_count
-            """, (origin, dest, date, now, count))
+            self._log_scan(conn, origin, dest, date, now, count)
 
         # Also log scanned routes with 0 results so they count as checked
         for sr in (scanned_routes or []):
             key = (sr.get("origin", ""), sr.get("destination", ""), sr.get("date", ""))
             if key in origins_dates:
                 continue
-            conn.execute("""
-                INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count)
-                VALUES (?, ?, ?, ?, 0)
-                ON CONFLICT(origin, destination, date)
-                DO UPDATE SET scanned_at=excluded.scanned_at, flight_count=0
-            """, (*key, now))
+            self._log_scan(conn, *key, now, 0)
 
         conn.commit()
+
+    @staticmethod
+    def _log_scan(conn, origin: str, dest: str, date: str, at: str, count: int):
+        """Note that a route was checked. There is one row per route and day, and it is written
+        afresh each time rather than updated, so its id only ever grows. That id is the change
+        number the public copy uses to ask for "everything checked since"."""
+        conn.execute("DELETE FROM scan_log WHERE origin = ? AND destination = ? AND date = ?",
+                     (origin, dest, date))
+        conn.execute(
+            "INSERT INTO scan_log (origin, destination, date, scanned_at, flight_count) "
+            "VALUES (?, ?, ?, ?, ?)", (origin, dest, date, at, count))
+
+    # ── carrying the list to a public copy ───────────────────────────────────
+
+    def changes_since(self, after: int = 0, limit: int = 400) -> dict:
+        """Routes checked since change number `after`, oldest first, each with the flights it
+        has now. `more` says there is another piece to fetch from `cursor`."""
+        conn = self._get_conn()
+        after, limit = max(0, int(after)), max(1, min(int(limit), 2000))
+        columns = ", ".join(FLIGHT_FIELDS)
+        conn.execute("BEGIN")   # one consistent look at both tables
+        try:
+            rows = conn.execute(
+                "SELECT id, origin, destination, date, scanned_at FROM scan_log "
+                "WHERE id > ? ORDER BY id LIMIT ?", (after, limit + 1)).fetchall()
+            more, rows = len(rows) > limit, rows[:limit]
+            routes = []
+            for r in rows:
+                flights = conn.execute(
+                    f"SELECT {columns} FROM flights WHERE origin = ? AND destination = ? AND date = ?",
+                    (r["origin"], r["destination"], r["date"])).fetchall()
+                routes.append({
+                    "origin": r["origin"], "destination": r["destination"], "date": r["date"],
+                    "scanned_at": r["scanned_at"], "flights": [dict(f) for f in flights],
+                })
+        finally:
+            conn.rollback()
+        return {"routes": routes, "cursor": rows[-1]["id"] if rows else after, "more": more}
+
+    def apply_changes(self, routes: list[dict], reset: bool = False) -> int:
+        """Public copy: take routes exactly as the private server has them, with the same
+        flights and the same "checked at" times. With reset, empty the list first."""
+        conn = self._get_conn()
+        marks = ", ".join("?" for _ in FLIGHT_FIELDS)
+        if reset:
+            conn.execute("DELETE FROM flights")
+            conn.execute("DELETE FROM scan_log")
+        for route in routes:
+            key = (route["origin"], route["destination"], route["date"])
+            conn.execute("DELETE FROM flights WHERE origin = ? AND destination = ? AND date = ?", key)
+            for f in route["flights"]:
+                row = dict(f, origin=key[0], destination=key[1], date=key[2])
+                row["scanned_at"] = row.get("scanned_at") or route["scanned_at"]
+                conn.execute(
+                    f"INSERT OR REPLACE INTO flights ({', '.join(FLIGHT_FIELDS)}) VALUES ({marks})",
+                    [row.get(name) for name in FLIGHT_FIELDS])
+            self._log_scan(conn, *key, route["scanned_at"], len(route["flights"]))
+        conn.commit()
+        return len(routes)
+
+    def route_count(self) -> int:
+        return self._get_conn().execute("SELECT COUNT(*) FROM scan_log").fetchone()[0]
 
     def get_flights(
         self, origin: str, date: str | None = None, max_age_minutes: int = CACHE_TTL_MINUTES
@@ -216,11 +274,12 @@ class FlightCache:
         """, (origin, date, cutoff)).fetchone()
         return row["cnt"] == 0
 
-    def cleanup(self, max_age_hours: int = 24):
-        """Remove old cached data, and anything for days that have already passed."""
+    def cleanup(self, max_age_hours: int = 24, past: str | None = None):
+        """Remove old cached data, and anything for days before `past` (yesterday on this
+        machine's clock unless told otherwise)."""
         conn = self._get_conn()
         cutoff = (datetime.now(tz=timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
-        past = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        past = past or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
         conn.execute("DELETE FROM flights WHERE scanned_at < ? OR date < ?", (cutoff, past))
         conn.execute("DELETE FROM scan_log WHERE scanned_at < ? OR date < ?", (cutoff, past))
         conn.commit()

@@ -171,6 +171,8 @@
         .support-note { text-align: center; padding: 4px 24px calc(36px + env(safe-area-inset-bottom, 0)); font-size: 13px; color: var(--text-secondary); }
         .support-note button { background: none; border: none; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; padding: 0; }
         .flight-checked { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+        .fresh-note { padding: 0 20px 12px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+        .fresh-note a { color: var(--primary); font-weight: 600; }
         .status-age { font-size: 12px; color: var(--text-secondary); }
     </style>
 </head>
@@ -371,6 +373,7 @@
             state.flights = (data.flights || []).sort((a, b) =>
                 minutesOfDay(a.departure_time) - minutesOfDay(b.departure_time));
             state.checked = data.checked || null;
+            state.rechecking = !!data.rechecking;
             state.loading = false;
             state.apiError = null;
             render();
@@ -407,7 +410,15 @@
         const emptyTitle = state.apiError ? 'Can&rsquo;t load flights' : checked.routes ? 'No GoWild seats right now' : 'Not checked yet';
         const emptyText = state.apiError ? esc(state.apiError)
             : checked.routes ? `Last checked ${ageText(newest)}. Seats come and go, so look again later or try another city.`
+            : state.rechecking ? `Flights from ${state.origin.code} haven&rsquo;t been checked for this day yet. We&rsquo;re checking them now, so look again in a few minutes.`
             : `Flights from ${state.origin.code} haven&rsquo;t been checked for this day yet. Look again later or try another city.`;
+        // How old is what we are showing, and where to go for newer.
+        const frontier = '<a href="https://www.flyfrontier.com" target="_blank" rel="noopener">Frontier&rsquo;s site</a>';
+        const stale = !newest || (Date.now() - parseStamp(newest)) > 30 * 60000;
+        const freshNote = state.loading || state.apiError ? ''
+            : state.rechecking && stale ? `<div class="fresh-note">We&rsquo;re checking ${state.origin.code} again now. Newer results show up here in a few minutes, or look on ${frontier}.</div>`
+            : newest ? `<div class="fresh-note">Each flight shows when we last checked it. Seats change fast: for anything newer, look on ${frontier}.</div>`
+            : `<div class="fresh-note">To look right now, go to ${frontier}.</div>`;
         const supportNote = !SUPPORT.url || state.loading ? ''
             : store('gw_donated') ? '<div class="support-note">Thanks for supporting GoWild Scanner &#128154;</div>'
             : `<div class="support-note">GoWild Scanner is free. <button onclick="showSupport(true)">Support it with a $${SUPPORT.amount} donation</button></div>`;
@@ -444,6 +455,7 @@
                 </div>
                 ${newest && !state.loading ? `<span class="status-age" data-at="${esc(newest)}" data-prefix="Checked ">Checked ${ageText(newest)}</span>` : ''}
             </div>
+            ${freshNote}
             ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Loading flights from ${state.origin.code}...</div></div>` : state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">${emptyTitle}</div><div class="empty-text">${emptyText}</div></div>` : ''}
             ${state.flights.length > 0 ? `<div class="flights-container">${state.flights.map(f => {
                 const destInfo = getCityInfo(f.destination);

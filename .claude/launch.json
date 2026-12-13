@@ -4,8 +4,19 @@
     {
       "name": "gowild-demo",
       "runtimeExecutable": "C:\\GoWildScanner\\.venv\\Scripts\\python.exe",
-      "runtimeArgs": ["C:\\GoWildScanner\\tests\\demo_server.py"],
+      "runtimeArgs": [
+        "C:\\GoWildScanner\\tests\\demo_server.py"
+      ],
       "port": 8010
+    },
+    {
+      "name": "gowild-demo-public",
+      "runtimeExecutable": "C:\\GoWildScanner\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "C:\\GoWildScanner\\tests\\demo_server.py",
+        "--public"
+      ],
+      "port": 8011
     }
   ]
 }

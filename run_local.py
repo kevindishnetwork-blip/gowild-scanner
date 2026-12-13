@@ -7,6 +7,10 @@ Runs GoWild Scanner on this PC: the server and the scanner, each restarted if it
 
 The server listens on this PC only (127.0.0.1); other devices reach it through
 Tailscale. Logs are in data/logs/.
+
+When data/remote.json names a server on another machine (for example a Raspberry Pi that
+serves the public), only the scanner runs here and it reports there. Nothing on this PC
+listens for connections in that mode.
 """
 
 import ctypes
@@ -156,6 +160,30 @@ class Child:
                 self.process.kill()
 
 
+def planned_children(python: str, base_env: dict) -> tuple[list[tuple[str, list[str], dict]], str]:
+    """What to run, as (name, command, environment) plus a line for the log: the server and
+    the scanner, or only the scanner when the server lives on another machine. When a public
+    copy is set up, the carrier that keeps it up to date runs too."""
+    env = dict(base_env, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+    browsers = APP_DIR / ".browsers"
+    if browsers.is_dir():
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    scanner = [python, "local_scanner.py"]
+    mirror = config.mirror_target()
+    carrier = [("relay", [python, "mirror_relay.py"], env)] if mirror else []
+    also = f", and the carrier to {mirror['url']}" if mirror else ""
+    remote = config.remote()
+    if remote:
+        env["GOWILD_SERVER"] = remote["server"]
+        env["GOWILD_WORKER_KEY"] = remote["worker_key"]
+        return ([("scanner", scanner, env)] + carrier,
+                f"the scanner only; it reports to {remote['server']}{also}")
+    env["GOWILD_SERVER"] = f"http://127.0.0.1:{PORT}"
+    server = [python, "-m", "uvicorn", "server:app", "--host", HOST, "--port", str(PORT), "--no-access-log"]
+    return ([("server", server, env), ("scanner", scanner, env)] + carrier,
+            f"GoWild Scanner on http://{HOST}:{PORT}{also}")
+
+
 def main() -> int:
     lock = _single_instance()
     if lock is None:
@@ -163,20 +191,10 @@ def main() -> int:
         return 1
     job = _tie_children_to_us()  # keep a reference for as long as we run
     main_log = _log_to("run")
-    main_log.info("%s  Starting GoWild Scanner on http://%s:%d", time.strftime("%Y-%m-%d %H:%M:%S"), HOST, PORT)
     config.load()
-
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
-               GOWILD_SERVER=f"http://127.0.0.1:{PORT}")
-    browsers = APP_DIR / ".browsers"
-    if browsers.is_dir():
-        env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
-    python = _python()
-    children = [
-        Child("server", [python, "-m", "uvicorn", "server:app", "--host", HOST,
-                         "--port", str(PORT), "--no-access-log"], env),
-        Child("scanner", [python, "local_scanner.py"], env),
-    ]
+    specs, what = planned_children(_python(), dict(os.environ))
+    main_log.info("%s  Starting %s", time.strftime("%Y-%m-%d %H:%M:%S"), what)
+    children = [Child(name, args, env) for name, args, env in specs]
     try:
         for child in children:
             child.start()
