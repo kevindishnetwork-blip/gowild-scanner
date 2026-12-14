@@ -84,7 +84,7 @@
         .city-selector-icon svg { width: 20px; height: 20px; color: #fff; }
         .city-selector-text { flex: 1; min-width: 0; }
         .city-selector-label { font-size: 12px; opacity: 0.7; font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
-        .city-selector-value { font-family: var(--font-display); font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .city-selector-value { font-family: var(--font-display); font-size: 18px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
         .city-selector-arrow { opacity: 0.5; flex-shrink: 0; }
         .date-tabs { display: flex; gap: 6px; padding: 0 0 16px; }
         .date-tab { flex: 1; background: rgba(255,255,255,0.1); border: 2px solid transparent; color: rgba(255,255,255,0.75); border-radius: var(--radius-sm); padding: 10px 12px; cursor: pointer; font-family: var(--font-body); font-size: 14px; font-weight: 500; text-align: center; transition: all 0.2s; }
@@ -109,6 +109,9 @@
         .flight-time-block { text-align: center; min-width: 54px; }
         .flight-time { font-family: var(--font-display); font-weight: 600; font-size: 20px; color: var(--text); font-variant-numeric: tabular-nums; }
         .flight-code { font-size: 12px; color: var(--text-muted); font-weight: 500; margin-top: 2px; }
+        .next-day { font-size: 11px; font-weight: 600; color: #B45309; }
+        /* A phone on its side: let the header scroll away, or it covers most of the screen. */
+        @media (max-height: 480px) { .header { position: static; } }
         .flight-line { flex: 1; display: flex; align-items: center; position: relative; height: 24px; }
         .flight-line-track { width: 100%; height: 2px; background: var(--divider); border-radius: 1px; position: relative; }
         .flight-line-track::before, .flight-line-track::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; border: 2px solid var(--primary); background: var(--card); top: 50%; transform: translateY(-50%); }
@@ -131,7 +134,7 @@
         .modal-title { font-family: var(--font-display); font-weight: 600; font-size: 18px; }
         .modal-close { background: var(--surface); border: none; width: 32px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--text-secondary); }
         .modal-search { margin: 0 20px 12px; position: relative; }
-        .modal-search input { width: 100%; padding: 12px 16px 12px 42px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--font-body); font-size: 15px; background: var(--surface); color: var(--text); outline: none; transition: border-color 0.15s; }
+        .modal-search input { width: 100%; padding: 12px 16px 12px 42px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--font-body); font-size: 16px; background: var(--surface); color: var(--text); outline: none; transition: border-color 0.15s; }
         .modal-search input:focus { border-color: var(--primary); }
         .modal-search input::placeholder { color: var(--text-muted); }
         .modal-search svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--text-muted); }
@@ -143,7 +146,7 @@
         .city-item-info { flex: 1; }
         .city-item-name { font-weight: 600; font-size: 15px; color: var(--text); }
         .city-item-region { font-size: 13px; color: var(--text-muted); }
-        .install-banner { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--accent-light); border-bottom: 1px solid var(--border); font-size: 14px; }
+        .install-banner { max-width: 430px; margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--accent-light); border-bottom: 1px solid var(--border); font-size: 14px; }
         .install-banner span { flex: 1; color: var(--text); font-weight: 500; }
         .install-banner button { padding: 6px 16px; border-radius: 8px; border: none; background: var(--primary); color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; font-family: var(--font-body); }
         .empty-state { text-align: center; padding: 60px 32px; }
@@ -318,25 +321,30 @@
         return { time: timeStr, period: '' };
     }
 
+    // Today or tomorrow by this phone's clock, worked out every time: the app can stay open for
+    // days, and "Today" has to move along at midnight.
+    function dayOf(tab) {
+        const d = new Date();
+        if (tab !== 'today') d.setDate(d.getDate() + 1);
+        return d;
+    }
     function getDateStr(tab) {
-        const d = tab === 'today' ? today : tomorrow;
+        const d = dayOf(tab);
         const y = d.getFullYear();
         const mo = String(d.getMonth() + 1).padStart(2, '0');
         const dy = String(d.getDate()).padStart(2, '0');
         return `${y}-${mo}-${dy}`;
     }
 
-    const today = new Date();
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
     const dayNames = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
     const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     function formatDate(d) { return `${dayNames[d.getDay()]}, ${monthNames[d.getMonth()]} ${d.getDate()}`; }
 
     // A link can open the app at a city: /?from=LAS (the landing page's score card does).
-    const startCity = CITIES.find(c => c.code === String(urlParams.get('from') || '').toUpperCase());
+    // Otherwise it opens at the city picked last time on this phone.
+    const cityBy = code => CITIES.find(c => c.code === String(code || '').toUpperCase());
     let state = {
-        origin: startCity || CITIES[0],
+        origin: cityBy(urlParams.get('from')) || cityBy(store('gw_city')) || CITIES[0],
         activeTab: 'today',
         flights: [],
         modalOpen: false,
@@ -344,6 +352,8 @@
         scanning: false,
         checked: null,
         apiError: null,
+        day: '',            // the date the list on screen is for
+        loadedAt: 0,        // when it was loaded
     };
 
     function minutesOfDay(t) {
@@ -370,8 +380,11 @@
         const device = deviceId();
         if (device) headers['X-GW-Device'] = device;
 
+        // On a weak signal a request can hang for minutes. Give up after 20 seconds and say so.
+        const stop = window.AbortController ? new AbortController() : null;
+        const giveUp = setTimeout(() => { if (stop) stop.abort(); }, 20000);
         try {
-            const resp = await fetch(`${API_BASE}/api/scan-all?origin=${state.origin.code}&date=${dateStr}${auto ? '&auto=1' : ''}`, { headers });
+            const resp = await fetch(`${API_BASE}/api/scan-all?origin=${state.origin.code}&date=${dateStr}${auto ? '&auto=1' : ''}`, { headers, signal: stop ? stop.signal : undefined });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
             if (seq !== loadSeq) return;
@@ -381,6 +394,8 @@
             state.rechecking = !!data.rechecking;
             state.loading = false;
             state.apiError = null;
+            state.day = dateStr;
+            state.loadedAt = Date.now();
             render();
             if (!auto && isSupportMoment(count) && !store('gw_donated')) {
                 configReady.then(() => { if (SUPPORT.prompt) setTimeout(() => showSupport(false), 900); });
@@ -388,9 +403,19 @@
         } catch (e) {
             if (seq !== loadSeq || auto) return;
             state.loading = false;
-            state.apiError = 'Could not reach server. Try again in a moment.';
+            state.apiError = 'Could not reach the server. Check your signal; this tries again by itself.';
             render();
+        } finally {
+            clearTimeout(giveUp);
         }
+    }
+
+    // Bring the list up to date when it is no longer right: the last try failed, the day has
+    // changed, or (`back`) the phone was away for a while.
+    function catchUp(back) {
+        if (document.visibilityState === 'hidden' || state.loading) return;
+        if (state.apiError || (state.day && state.day !== getDateStr(state.activeTab))
+            || (back && Date.now() - state.loadedAt > 60000)) loadFlights(true);
     }
 
     function parseStamp(iso) {
@@ -447,8 +472,8 @@
                     <div class="city-selector-arrow"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></div>
                 </div>
                 <div class="date-tabs">
-                    <button class="date-tab ${state.activeTab === 'today' ? 'active' : ''}" onclick="setTab('today')"><span class="date-tab-day">Today</span>${formatDate(today)}</button>
-                    <button class="date-tab ${state.activeTab === 'tomorrow' ? 'active' : ''}" onclick="setTab('tomorrow')"><span class="date-tab-day">Tomorrow</span>${formatDate(tomorrow)}</button>
+                    <button class="date-tab ${state.activeTab === 'today' ? 'active' : ''}" onclick="setTab('today')"><span class="date-tab-day">Today</span>${formatDate(dayOf('today'))}</button>
+                    <button class="date-tab ${state.activeTab === 'tomorrow' ? 'active' : ''}" onclick="setTab('tomorrow')"><span class="date-tab-day">Tomorrow</span>${formatDate(dayOf('tomorrow'))}</button>
                 </div>
             </div>
             ${referrer ? `<div class="referral-welcome"><div class="referral-welcome-title">&#128075; Welcome! ${esc(referrer.slice(0, 40))} thinks you&rsquo;ll love this</div><div class="referral-welcome-text">See real GoWild flights below &mdash; just ~$16 per flight with the All-You-Can-Fly pass!</div></div>` : ''}
@@ -458,7 +483,7 @@
                     <div class="status-dot" style="${state.flights.length === 0 && !state.loading ? 'background:#94A5A1;animation:none' : (fresh ? '' : 'background:#F59E0B;')}"></div>
                     <span><span class="flight-count">${state.flights.length} deal${state.flights.length !== 1 ? 's' : ''}</span> found</span>
                 </div>
-                ${newest && !state.loading ? `<span class="status-age" data-at="${esc(newest)}" data-prefix="Checked ">Checked ${ageText(newest)}</span>` : ''}
+                ${newest && !state.loading ? `<span class="status-age" data-at="${esc(newest)}" data-prefix="Latest check ">Latest check ${ageText(newest)}</span>` : ''}
             </div>
             ${freshNote}
             ${state.loading ? `<div class="loading-container"><div class="spinner"></div><div class="loading-text">Loading flights from ${state.origin.code}...</div></div>` : state.flights.length === 0 ? `<div class="empty-state"><div class="empty-icon">&#9992;</div><div class="empty-title">${emptyTitle}</div><div class="empty-text">${emptyText}</div></div>` : ''}
@@ -471,7 +496,7 @@
                     <div class="flight-route">
                         <div class="flight-time-block"><div class="flight-time">${esc(dep.time)}<span style="font-size:12px;font-weight:500;margin-left:1px">${esc(dep.period)}</span></div><div class="flight-code">${esc(f.origin)}</div></div>
                         <div class="flight-line"><div class="flight-line-track"></div><div class="flight-line-plane">&#9992;&#65039;</div><div class="flight-duration">${esc(f.duration)}</div></div>
-                        <div class="flight-time-block"><div class="flight-time">${esc(arr.time)}<span style="font-size:12px;font-weight:500;margin-left:1px">${esc(arr.period)}</span></div><div class="flight-code">${esc(f.destination)}</div></div>
+                        <div class="flight-time-block"><div class="flight-time">${esc(arr.time)}<span style="font-size:12px;font-weight:500;margin-left:1px">${esc(arr.period)}</span></div><div class="flight-code">${esc(f.destination)}</div>${f.is_next_day ? '<div class="next-day">next day</div>' : ''}</div>
                     </div>
                     <div class="flight-meta">
                         <div class="flight-info"><span class="flight-info-item">${esc(f.flight_number)}</span>${f.stops === 0 ? '<span class="nonstop-badge">Nonstop</span>' : '<span class="flight-info-item">' + esc(f.stops_text || f.stops + ' stop') + '</span>'}</div>
@@ -485,17 +510,27 @@
     }
 
     function setTab(tab) { state.activeTab = tab; loadFlights(); }
-    function openModal() { state.modalOpen = true; renderModal(); }
-    function closeModal() {
-        const overlay = document.getElementById('modal-overlay');
-        const modal = document.getElementById('modal');
-        if (overlay) overlay.classList.remove('open');
-        if (modal) modal.classList.remove('open');
-        setTimeout(() => { state.modalOpen = false; const el = document.getElementById('modal-container'); if (el) el.remove(); }, 300);
+    let ownBack = 0;    // steps back we took ourselves, not the person
+    function openModal() {
+        if (state.modalOpen) return;
+        state.modalOpen = true;
+        renderModal();
+        history.pushState({ picker: true }, '');    // the phone's Back button closes the list, not the app
     }
+    function closeModal(byBack) {
+        if (!state.modalOpen) return;
+        state.modalOpen = false;
+        const container = document.getElementById('modal-container');
+        container.id = '';    // opened again right away, the list gets a place of its own
+        container.querySelectorAll('.open').forEach(el => el.classList.remove('open'));
+        setTimeout(() => container.remove(), 300);
+        if (byBack !== true && history.state && history.state.picker) { ownBack++; history.back(); }
+    }
+    window.addEventListener('popstate', () => { if (ownBack) ownBack--; else closeModal(true); });
     function renderModal() {
-        let container = document.getElementById('modal-container');
-        if (!container) { container = document.createElement('div'); container.id = 'modal-container'; document.body.appendChild(container); }
+        const container = document.createElement('div');
+        container.id = 'modal-container';
+        document.body.prepend(container);    // first, so its parts are found before those of one still closing
         const popular = CITIES.filter(c => c.popular);
         const others = CITIES.filter(c => !c.popular).sort((a,b) => a.city.localeCompare(b.city));
         container.innerHTML = `
@@ -509,23 +544,44 @@
                     <div class="city-group-label">All Cities</div>${others.map(c => cityItem(c)).join('')}
                 </div>
             </div>`;
-        requestAnimationFrame(() => { document.getElementById('modal-overlay').classList.add('open'); document.getElementById('modal').classList.add('open'); setTimeout(() => document.getElementById('city-search').focus(), 350); });
+        requestAnimationFrame(() => { container.querySelector('#modal-overlay').classList.add('open'); container.querySelector('#modal').classList.add('open'); setTimeout(() => { if (container.id) container.querySelector('#city-search').focus(); }, 350); });
     }
     function cityItem(c) { return `<div class="city-item" onclick="selectCity('${c.code}')"><div class="city-item-code">${c.code}</div><div class="city-item-info"><div class="city-item-name">${c.city}</div><div class="city-item-region">${c.state}</div></div></div>`; }
-    function selectCity(code) { state.origin = CITIES.find(c => c.code === code); closeModal(); setTimeout(loadFlights, 350); }
+    function selectCity(code) { state.origin = CITIES.find(c => c.code === code); store('gw_city', code); closeModal(); setTimeout(loadFlights, 350); }
+    // What people type, next to what the list says: "new york", "florida", "ohare", "st louis".
+    const ALSO = { EWR: 'new york nyc jersey', ORD: 'ohare', DCA: 'washington dc', BWI: 'washington dc', LAX: 'la', LAS: 'vegas', SFO: 'sf bay area',
+                   OAK: 'bay area', IAH: 'houston intercontinental', DFW: 'dallas fort worth', FLL: 'fort ft lauderdale', RSW: 'fort ft myers', SNA: 'orange county santa ana',
+                   MSP: 'minneapolis st saint paul', STL: 'saint', RDU: 'raleigh durham', PBI: 'west palm beach', SJU: 'puerto rico', CUN: 'mexico', AUA: 'aruba' };
+    const STATES = { AK: 'alaska', AL: 'alabama', AR: 'arkansas', AZ: 'arizona', CA: 'california', CO: 'colorado', CT: 'connecticut', DC: 'washington', FL: 'florida', GA: 'georgia',
+                     ID: 'idaho', IL: 'illinois', IN: 'indiana', KY: 'kentucky', LA: 'louisiana', MA: 'massachusetts', MD: 'maryland', MI: 'michigan', MN: 'minnesota', MO: 'missouri',
+                     NC: 'north carolina', NE: 'nebraska', NJ: 'new jersey', NM: 'new mexico', NV: 'nevada', NY: 'new york', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania',
+                     PR: 'puerto rico', SC: 'south carolina', TN: 'tennessee', TX: 'texas', UT: 'utah', VA: 'virginia', WA: 'washington', WI: 'wisconsin' };
+    const plain = text => text.toLowerCase().replace(/['\u2019.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    function findCities(query) {
+        const q = plain(query), typed = q.split(' ');
+        const rank = c => c.code.toLowerCase() === q ? 0 : plain(c.city).startsWith(q) ? 1 : 2;
+        return CITIES.filter(c => {
+            const words = plain(`${c.city} ${c.code} ${c.state} ${STATES[c.state] || ''} ${ALSO[c.code] || ''}`);
+            return typed.every(word => words.includes(word));
+        }).map((c, i) => [rank(c), i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+    }
     function filterCities(query) {
         const q = query.toLowerCase().trim();
         const list = document.getElementById('city-list');
         if (!q) { const popular = CITIES.filter(c => c.popular); const others = CITIES.filter(c => !c.popular).sort((a,b) => a.city.localeCompare(b.city)); list.innerHTML = `<div class="city-group-label">Popular</div>${popular.map(c => cityItem(c)).join('')}<div class="city-group-label">All Cities</div>${others.map(c => cityItem(c)).join('')}`; return; }
-        const filtered = CITIES.filter(c => c.city.toLowerCase().includes(q) || c.code.toLowerCase().includes(q) || c.state.toLowerCase().includes(q));
+        const filtered = findCities(q);
         list.innerHTML = filtered.length ? filtered.map(c => cityItem(c)).join('') : '<div class="empty-state"><div class="empty-text">No matching cities</div></div>';
     }
 
     loadFlights();
     setInterval(() => { if (!state.loading) loadFlights(true); }, 300000);
-    setInterval(() => {
+    function showAges() {
         document.querySelectorAll('[data-at]').forEach(el => { el.textContent = (el.dataset.prefix || '') + ageText(el.dataset.at); });
-    }, 60000);
+    }
+    setInterval(() => { showAges(); catchUp(); }, 60000);
+    document.addEventListener('visibilitychange', () => { showAges(); catchUp(true); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) { showAges(); catchUp(true); } });
+    window.addEventListener('online', () => catchUp(true));
     configReady.then(() => {
         if (SUPPORT.url && !state.loading) render();
         if (urlParams.get('popup') === '1') showSupport(true, true);   // the owner's preview from the back office
@@ -544,7 +600,7 @@
         const banner = document.createElement('div');
         banner.className = 'install-banner';
         banner.innerHTML = '<span>Install GoWild Scanner for quick access</span><button onclick="installApp(this.parentElement)">Install</button><button onclick="this.parentElement.remove()" style="background:none;color:var(--text-secondary);font-size:18px;padding:4px 8px">&times;</button>';
-        document.querySelector('.app').prepend(banner);
+        document.getElementById('app').before(banner);
     });
     window.installApp = async (banner) => {
         if (!deferredPrompt) return;

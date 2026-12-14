@@ -750,7 +750,12 @@ fetch('/api/scorecard').then(r => r.ok ? r.json() : null).then(card => {
   }
   const least = Number(card.min_flights) || 10;
   const what = card.fare ? 'direct flights are available for $' + card.fare : 'direct flights have a GoWild seat';
-  const days = (card.days || []).map((d, i) => ({ ...d, name: ['Today', 'Tomorrow'][i] }))
+  const dayName = date => {      // by the calendar of the phone it is read on
+    const ahead = n => { const d = new Date(); d.setDate(d.getDate() + n); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-'); };
+    return date === ahead(0) ? 'Today' : date === ahead(1) ? 'Tomorrow'
+      : new Date(date + 'T12:00:00').toLocaleDateString([], { weekday: 'long' });
+  };
+  const days = (card.days || []).map(d => ({ ...d, name: dayName(d.date) }))
     .filter(d => d.name && d.flights >= least && d.seats >= 0 && d.seats <= d.flights);
   if (days.length) {
     const box = document.getElementById('score-days');

@@ -201,11 +201,15 @@ counts, donations, settings), `config.json` (generated keys and the password has
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests
+.venv\Scripts\python tests\phone_check.py
 .venv\Scripts\python tests\demo_server.py
 ```
 
 The tests never contact Frontier. The demo runs on `http://127.0.0.1:8010` with made-up
 numbers in a separate folder, so you can look around without touching real data.
+`tests\phone_check.py` uses the app at iPhone and Android sizes and tries to break it: weak
+signal, midnight, fast taps, the Back button, small screens, odd links. Run it before
+publishing a change to the app or the landing page. It starts the demo by itself.
 `tests\demo_server.py --public` adds a public copy on port 8011, and `--carry` does one
 trip of the carrier between the two.
 

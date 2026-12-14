@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import config
@@ -158,6 +158,7 @@ app = FastAPI(
     description="Find Frontier Airlines GoWild pass flights",
     version="1.1.0",
     lifespan=lifespan,
+    docs_url=None, redoc_url=None, openapi_url=None,   # no public list of every address in here
 )
 
 app.add_middleware(
@@ -166,6 +167,31 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+_LOST_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GoWild Scanner</title><style>
+body { margin: 0; min-height: 90vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+       gap: 16px; font-family: system-ui, sans-serif; color: #1A2E22; background: #FAFCFB; text-align: center; padding: 0 24px; }
+h1 { font-size: 24px; margin: 0; }
+a { background: #1B7A3D; color: #fff; padding: 14px 28px; border-radius: 12px; font-weight: 700; text-decoration: none; }
+</style></head><body><h1>That page isn&rsquo;t here</h1><a href="/">Open GoWild Scanner</a></body></html>"""
+
+
+def not_found(request: Request) -> Response:
+    """The answer for an address that is not here: a way back to the app for a person, a short
+    note for a program. Private addresses get exactly the same, so nobody can tell them apart."""
+    if (request.method in ("GET", "HEAD") and not request.scope["path"].startswith("/api/")
+            and "text/html" in request.headers.get("accept", "")):
+        return HTMLResponse(_LOST_PAGE, status_code=404)
+    return JSONResponse({"detail": "Not Found"}, status_code=404)
+
+
+@app.exception_handler(404)
+async def lost(request: Request, exc: Exception):
+    detail = getattr(exc, "detail", "Not Found")
+    return not_found(request) if detail == "Not Found" else JSONResponse({"detail": detail}, status_code=404)
 
 
 @app.middleware("http")
@@ -180,7 +206,7 @@ async def keep_private_paths_private(request: Request, call_next):
                   and not private_request_allowed(request.headers)
                   and not (path == STANDBY_PATH and not request.headers.get("tailscale-funnel-request")))
     if hidden:
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return not_found(request)
     return await call_next(request)
 
 
@@ -455,7 +481,7 @@ async def get_status():
     }
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
     out = {"status": "ok", "timestamp": datetime.now(tz=timezone.utc).isoformat()}
     if MIRROR:
@@ -690,7 +716,7 @@ async def serve_service_worker():
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-@app.get("/landing")
+@app.api_route("/landing", methods=["GET", "HEAD"])
 async def serve_landing():
     landing_path = STATIC / "landing.html"
     if landing_path.exists():
@@ -701,7 +727,12 @@ async def serve_landing():
     raise HTTPException(404, "Landing page not found")
 
 
-@app.get("/")
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"])
+async def favicon():
+    return FileResponse(STATIC / "icon-192.png", media_type="image/png")
+
+
+@app.api_route("/", methods=["GET", "HEAD"])     # link previews and uptime checks ask with HEAD
 async def serve_frontend():
     index_path = STATIC / "index.html"
     if index_path.exists():

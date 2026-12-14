@@ -1669,10 +1669,46 @@ class VisitorTests(OfficeCase):
 
     def test_nothing_reloads_the_page_under_a_new_visitor(self):
         static = Path(config.APP_DIR) / "static"
-        self.assertNotIn(".navigate(", (static / "sw.js").read_text("utf-8"))
+        worker = (static / "sw.js").read_text("utf-8")
+        self.assertNotIn(".navigate(", worker)
+        self.assertLess(worker.index("NO_SIGNAL_PAGE = "), worker.index("new Response(NO_SIGNAL_PAGE"))
         page = (static / "index.html").read_text("utf-8")
         self.assertEqual(page.count("location.reload("), 1)           # only where an old copy was in charge
         self.assertLess(page.index("serviceWorker.controller) return"), page.index("location.reload("))
+
+
+class PublicPagesTests(unittest.TestCase):
+    """The addresses anyone can type."""
+
+    @classmethod
+    def setUpClass(cls):
+        from fastapi.testclient import TestClient
+        import server
+        cls.server, cls.client = server, TestClient(server.app)
+
+    def test_there_is_no_public_list_of_addresses(self):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual(self.client.get(path).status_code, 404, path)
+
+    def test_a_mistyped_page_leads_back_to_the_app(self):
+        page = self.client.get("/flights", headers={"accept": "text/html"})
+        self.assertEqual(page.status_code, 404)
+        self.assertIn('href="/"', page.text)
+        self.assertEqual(self.client.get("/api/nope", headers={"accept": "text/html"}).json(), {"detail": "Not Found"})
+
+    def test_a_private_page_looks_like_one_that_is_not_there(self):
+        self.server.MIRROR = True
+        try:
+            for accept in ("text/html", "application/json"):
+                hidden, lost = (self.client.get(path, headers={"accept": accept}) for path in ("/admin", "/nothing-here"))
+                self.assertEqual((hidden.status_code, hidden.text), (lost.status_code, lost.text))
+        finally:
+            self.server.MIRROR = False
+
+    def test_link_previews_and_uptime_checks_get_an_answer(self):
+        for path in ("/", "/landing", "/health", "/favicon.ico"):
+            self.assertEqual(self.client.head(path).status_code, 200, path)
+            self.assertEqual(self.client.get(path).status_code, 200, path)
 
 
 class StandbyDoorTests(unittest.TestCase):
