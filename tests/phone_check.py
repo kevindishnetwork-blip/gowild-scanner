@@ -297,6 +297,49 @@ async def _(phone):
     expect(await page.query_selector(".install-banner"), "it disappeared")
 
 
+def made_up(cities, flights):
+    """Answers for the app, with these counts by city and these flights for (city, day)."""
+    days = [(datetime.now() + timedelta(days=n)).strftime("%Y-%m-%d") for n in (0, 1)]
+    counts = {code: {day: n for day, n in zip(days, pair) if n} for code, pair in cities.items()}
+
+    async def answer(route):
+        query = dict(part.split("=") for part in route.request.url.split("?")[1].split("&"))
+        n = counts.get(query["origin"], {}).get(query["date"], 0) if flights else 0
+        await route.fulfill(json={"cities": counts, "checked": {"routes": 0}, "rechecking": True, "flights": [
+            {"origin": query["origin"], "destination": "LAS", "departure_time": "9:00 AM", "arrival_time": "10:00 AM",
+             "duration": "2 hrs", "flight_number": f"F9 {i}", "stops": 0, "gowild_fare": 15.41,
+             "scanned_at": datetime.now().astimezone().isoformat()} for i in range(n)]})
+    return lambda page: page.route("**/api/scan-all*", answer)
+
+
+@check("A city with no flights points to the ones that have some")
+async def _(phone):
+    page = await phone.open("/?from=MIA", before=made_up({"DEN": (1, 10), "ATL": (0, 5), "LAS": (3, 0)}, True))
+    chips = [" ".join((await c.inner_text()).split()) for c in await page.query_selector_all(".chip")]
+    expect(chips == ["Denver 10 tomorrow", "Atlanta 5 tomorrow", "Las Vegas 3 today"], str(chips))
+    expect("few minutes" not in await page.inner_text("#app"), "promises results in a few minutes")
+    await page.tap(".chip >> nth=0")
+    await page.wait_for_timeout(400)
+    expect("Denver" in await page.inner_text(CITY) and len(await page.query_selector_all(".flight-card")) == 10, "did not go there")
+    await page.goto(SITE + "/")
+    await page.wait_for_function(LOADED)
+    await page.tap(".city-selector")
+    expect((await codes(page))[:3] == ["DEN", "ATL", "LAS"], f"the city list starts with {(await codes(page))[:3]}")
+
+
+@check("It opens on the day that has flights, and says where more are")
+async def _(phone):
+    page = await phone.open("/?from=ATL", before=made_up({"DEN": (1, 10), "ATL": (0, 5)}, True))
+    expect("Tomorrow" in await page.inner_text(".date-tab.active"), "opened on an empty Today")
+    expect(len(await page.query_selector_all(".flight-card")) == 5, "tomorrow's flights are missing")
+    await phone.pick(page, "denver")
+    await page.tap(TODAY)
+    await page.wait_for_timeout(400)
+    expect("See 10 flights from Denver tomorrow" in await page.inner_text("#app"), "does not mention tomorrow's 10")
+    page = await phone.open("/?from=MIA", before=made_up({}, False))
+    expect(not await page.query_selector(".elsewhere") and not page.errors, "points somewhere when nobody has flights")
+
+
 # ── screens ──────────────────────────────────────────────────────────────────
 
 @check("Smallest phones: nothing cut off, whatever the city")

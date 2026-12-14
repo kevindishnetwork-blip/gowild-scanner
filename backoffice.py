@@ -96,6 +96,11 @@ MIRROR_USAGE_DAYS = 2      # today's and yesterday's counts travel back to the p
 MIRROR_MAX_DEVICES = 20000  # devices a day it reports; past this somebody is playing games
 MIRROR_MAX_ROWS = 60000    # counts the private server reads from one report
 MIRROR_FRESH_MINUTES = 5   # how long the public copy trusts "a scanner is at work" unrefreshed
+SLOW_WEIGHTS = {"popular": 3, "wanted": 4, "all": 1}   # with a limit: how much oftener each kind comes round
+SLOW_FIRST_LOOK = 5          # a city with nothing fresh for a day goes ahead of more from a city that has some
+SLOW_NEVER_HOURS = 24        # ...and a route never checked counts as waiting this long
+EVENING_HOUR = 17            # from here on most of today's flights have left, so tomorrow goes first
+EVENING_SHARE = 0.04         # ...and a search for today is worth this much of one for tomorrow
 STANDBY_QUIET_MINUTES = 10   # a backup steps in once everyone ahead of it has been quiet this long
 STANDBY_RESTART_MINUTES = 3  # ...or this long after the public copy started and nobody ahead was heard
 MARKETS_MAX_AGE_HOURS = 24  # refresh Frontier's route list once a day
@@ -943,6 +948,55 @@ class BackOffice:
                 overdue(rest, s["all_minutes"]),
                 learn)
 
+    def _pick_slow(self, s: dict, now: datetime):
+        """The one search worth most right now, for when the speed limit is on. There is no
+        keeping up with every target then, and always taking a popular route would mean the
+        others are never reached. So each route is worth the time it has waited, times how much
+        it matters: popular ones come round three times as often, those from a city someone is
+        looking at four times, and every route gets its turn. A city with nothing to show comes
+        before more from a city that has some: an empty page is the worst a visitor can get.
+
+        Nothing is spent on a day that has no more to give: when every nonstop flight listed
+        for it has left, or the page listed none at all."""
+        dates = [self.day(0), self.day(1)]
+        conn, attempts = self._conn(), self._attempts(dates)
+        lease_cutoff = iso(now - timedelta(minutes=LEASE_MINUTES))
+        evening = (now + timedelta(minutes=self._clock_offset())).hour >= EVENING_HOUR
+        last_leaves: dict = {}
+        for r in conn.execute("SELECT origin, destination, date, departure_utc FROM direct_flights "
+                              "WHERE date IN (?, ?)", (dates[0], dates[1])):
+            key, leaves = (r["origin"], r["destination"], r["date"]), parse_iso(r["departure_utc"])
+            # A flight with no usable time counts as still to come.
+            last_leaves[key] = max(last_leaves.get(key, now), leaves or now + timedelta(days=2))
+        # Before this the scanner did not pass on what it had listed, so "none" means nothing.
+        listing_since = parse_iso(conn.execute("SELECT MIN(seen_at) FROM direct_flights").fetchone()[0])
+        fresh = now - timedelta(minutes=s["max_age_minutes"])
+        covered = {(origin, date) for (origin, _, date), row in attempts.items()
+                   if row["status"] == "ok" and (parse_iso(row["attempted_at"]) or fresh) > fresh}
+        looking, best = self.looking_at(now), None
+        for tier, routes in zip(("popular", "wanted", "all"), self._tiers(s, now)):
+            minimum = s["popular_minutes"] if tier == "popular" else s["all_minutes"]
+            for index, (origin, dest) in enumerate(routes):
+                weight = max(SLOW_WEIGHTS[tier], SLOW_WEIGHTS["wanted"] if origin in looking else 0)
+                for date in dates:
+                    key, row = (origin, dest, date), attempts.get((origin, dest, date))
+                    if row is not None and row["leased_at"] and row["leased_at"] > lease_cutoff:
+                        continue                     # another scanner is on it
+                    last = parse_iso(row["attempted_at"]) if row is not None else None
+                    if last is not None:
+                        if now - last < timedelta(minutes=minimum):
+                            continue
+                        listed = last_leaves.get(key)
+                        if row["status"] == "ok" and (listed <= now if listed is not None else
+                                                      listing_since is not None and last >= listing_since):
+                            continue                 # no more nonstop flights that day
+                    waited = SLOW_NEVER_HOURS if last is None else min(SLOW_NEVER_HOURS, (now - last).total_seconds() / 3600)
+                    worth = (waited * weight * (1 if (origin, date) in covered else SLOW_FIRST_LOOK)
+                             * (EVENING_SHARE if evening and date == dates[0] else 1))
+                    if best is None or worth > best[0]:
+                        best = (worth, (origin, dest, date), tier)
+        return None if best is None else (best[1], best[2])
+
     def pause_state(self) -> dict:
         until = parse_iso(self._meta_get("pause_until"))
         paused = bool(until and until > self.now())
@@ -999,18 +1053,12 @@ class BackOffice:
             # Searches handed out since the last one spent on finding out about a route.
             others = int(self._meta_get("learn_since", 0) or 0)
             if limit:
-                turn = int(self._meta_get("limit_turn", 0) or 0)
-                if due_learn and others + 1 >= LEARN_EVERY:
-                    take = [(due_learn[0], "learn")]
-                else:
-                    # Popular routes first, most overdue first; every third search goes to a
-                    # city someone is looking at, so a lookup is never left waiting for hours.
-                    turn = (turn + 1) % 3
-                    queues = [(due_popular, "popular"), (due_wanted, "wanted"), (due_rest, "all"),
-                              (due_learn, "learn")]
-                    if turn == 0:
-                        queues[0], queues[1] = queues[1], queues[0]
-                    take = next(([(queue[0], tier)] for queue, tier in queues if queue), [])
+                # Someone is looking at a city with no known nonstop route: find one, every other search.
+                unknown = (due_learn and due_learn[0][0] in self.looking_at(now)
+                           and all(origin != due_learn[0][0] for origin, _ in self.covered(s, now)))
+                learn_now = due_learn and others + 1 >= (2 if unknown else LEARN_EVERY)
+                pick = None if learn_now else self._pick_slow(s, now)
+                take = [pick] if pick else [(route, "learn") for route in due_learn[:1]]
             else:
                 # Popular routes go first, but never take the whole batch while anything else
                 # is waiting. Then the cities someone is looking at, then the background sweep.
@@ -1035,7 +1083,6 @@ class BackOffice:
                     "DO UPDATE SET leased_at = excluded.leased_at",
                     (origin, dest, date, leased_at))
             if limit:
-                self._meta_set("limit_turn", turn, commit=False)
                 self._meta_set("limit_last", leased_at, commit=False)
             learning = any(tier == "learn" for _, tier in take)
             self._meta_set("learn_since", 0 if learning else min(LEARN_EVERY - 1, others + len(take)),

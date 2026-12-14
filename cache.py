@@ -260,6 +260,22 @@ class FlightCache:
 
         return [dict(r) for r in rows if not _has_left(r["departure_utc"])]
 
+    def cities_with_flights(self, dates: list[str], max_age_minutes: int = CACHE_TTL_MINUTES,
+                            max_fare: float | None = None) -> dict[str, dict[str, int]]:
+        """How many flights there are to show from each city on each of these days. Cities with
+        none are left out."""
+        conn = self._get_conn()
+        cutoff = (datetime.now(tz=timezone.utc) - timedelta(minutes=max_age_minutes)).isoformat()
+        fare, fare_args = ("", ()) if max_fare is None else (" AND gowild_fare <= ?", (float(max_fare),))
+        found: dict[str, dict[str, int]] = {}
+        for r in conn.execute(
+                f"SELECT origin, date, departure_utc FROM flights WHERE date IN ({', '.join('?' for _ in dates)}) "
+                f"AND scanned_at > ?{fare}", (*dates, cutoff, *fare_args)):
+            if not _has_left(r["departure_utc"]):
+                days = found.setdefault(r["origin"], {})
+                days[r["date"]] = days.get(r["date"], 0) + 1
+        return found
+
     def get_all_origins(self) -> list[dict]:
         """Get list of all origins with their latest scan info."""
         conn = self._get_conn()

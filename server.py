@@ -13,6 +13,7 @@ import io
 import logging
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,6 +237,20 @@ def get_flights(
     }
 
 
+_cities_memo: tuple[int, dict] = (0, {})
+
+
+def _cities_now() -> dict[str, dict[str, int]]:
+    """The app's cities that have flights to show, with how many on each day, so the app can
+    point there from a city that has none. Worked out at most every 15 seconds."""
+    global _cities_memo
+    stamp = int(time.time() // 15)
+    if _cities_memo[0] != stamp:
+        found = cache.cities_with_flights([_day(n) for n in (-1, 0, 1, 2)], _max_age(), _max_fare())
+        _cities_memo = (stamp, {code: days for code, days in found.items() if code in _APP_CITY_SET})
+    return _cities_memo[1]
+
+
 @app.get("/api/scan-all")
 def scan_all_cached(
     request: Request,
@@ -267,6 +282,7 @@ def scan_all_cached(
         "cache_ttl_minutes": max_age,
         "checked": cache.scan_summary(origin, date),
         "rechecking": rechecking,
+        "cities": _cities_now(),
     }
 
 

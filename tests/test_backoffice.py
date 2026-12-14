@@ -399,17 +399,77 @@ class SpeedLimitTests(OfficeCase):
                 self.later(0.5)
             self.assertEqual(handed, limit, limit)
 
-    def test_popular_first_and_every_third_search_for_a_city_being_looked_at(self):
+    def day_of_searches(self, count, minutes=2):
+        """The scanner works through `count` searches, one every few minutes. Each route turns
+        out to have a nonstop leaving much later. Returns what was searched, in order."""
+        self.office.update_settings({"searches_per_hour": int(60 / minutes)})
+        self.office._utc_offset = -360                   # home's clock; the test starts at noon
+        done = []
+        for _ in range(count):
+            self.later(minutes)
+            (r,) = self.ask()["routes"]
+            done.append((r["origin"], r["destination"], r["date"]))
+            self.office.record_results("test", [{
+                "origin": r["origin"], "destination": r["destination"], "date": r["date"], "status": "ok", "flights": [],
+                "direct": [{"date": r["date"], "flight_number": "F9 1", "departure_utc": "2026-12-15T09:00:00Z"}]}], seconds=9)
+        return done
+
+    def test_with_a_limit_every_route_gets_its_turn(self):
+        routes = set(self.office.routes("app")[0])
+        done = self.day_of_searches(2 * len(routes))
+        self.assertEqual({(o, d) for o, d, _ in done}, routes)        # nobody waits for ever
+        self.assertEqual(len(set(done)), len(done))                   # and nobody goes twice before all have gone
+
+    def test_every_city_gets_a_first_look_before_any_gets_a_second(self):
+        self.later(6 * 60)                               # evening, so all of it goes to tomorrow
+        cities = {origin for origin, _ in self.office.routes("app")[0]}
+        self.assertEqual({origin for origin, _, _ in self.day_of_searches(len(cities))}, cities)
+
+    def test_with_a_limit_popular_routes_come_round_more_often(self):
+        popular, routes = set(self.office.popular()), set(self.office.routes("app")[0])
+        done = [(o, d) for o, d, _ in self.day_of_searches(8 * len(routes))[2 * len(routes):]]
+        each = lambda group: sum(done.count(r) for r in group) / len(group)
+        self.assertGreater(each(popular), 1.8 * each(routes - popular))
+        self.assertGreater(min(done.count(r) for r in routes), 0)
+
+    def test_with_a_limit_a_city_being_looked_at_goes_first(self):
         popular = self.office.popular()
         city = next(c for c in ("LAS", "LAX", "DEN") if all(origin != c for origin, _ in popular))
+        self.office.record_lookup(city, "a" * 16)
+        first, second = self.day_of_searches(2)          # both days, before any other city
+        self.assertEqual((first[0], second[0], {first[2], second[2]}), (city, city, {self.office.day(0), self.office.day(1)}))
+
+    def test_a_city_being_looked_at_with_no_known_route_gets_every_other_search(self):
+        self.office.update_settings({"direct_only": True, "searches_per_hour": 30})
+        known = [("DEN", "LAS"), ("DEN", "LAX"), ("LAX", "DEN")]
+        self.office.record_results("test", [{"origin": a, "destination": b, "date": self.office.day(1), "status": "ok",
+                                             "flights": [], "nonstop": 1, "legs": [[a, b]]} for a, b in known], seconds=5)
+        self.office.record_lookup("MCO", "a" * 16)
         tiers = []
         for _ in range(6):
-            self.office.record_lookup(city)              # someone keeps looking
-            batch = self.ask()["routes"]
-            tiers += [r["tier"] for r in batch]
-            self.finish(batch)
-            self.later(8)
-        self.assertEqual(tiers, ["popular", "popular", "wanted"] * 2)
+            self.later(2)
+            (r,) = self.ask()["routes"]
+            tiers.append((r["tier"], r["origin"]))
+            self.finish([r])
+        self.assertEqual(sum(1 for t in tiers if t == ("learn", "MCO")), 3, tiers)
+
+    def test_in_the_evening_tomorrow_goes_first(self):
+        self.later(6 * 60)                               # six in the evening at home
+        done = self.day_of_searches(20)
+        self.assertEqual({date for _, _, date in done}, {self.office.day(1)})
+
+    def test_nothing_is_spent_on_a_day_with_no_more_nonstops(self):
+        self.office.update_settings({"searches_per_hour": 60})
+        today, gone, still = self.office.day(0), ("DEN", "LAS"), ("DEN", "LAX")
+        search = lambda route, leaves: self.office.record_results("test", [{
+            "origin": route[0], "destination": route[1], "date": today, "status": "ok", "flights": [], "direct": [
+                {"date": today, "flight_number": "F9 1", "departure_utc": at} for at in leaves]}], seconds=9)
+        search(gone, ["2026-12-13T17:00:00Z"])           # left an hour ago
+        search(still, ["2026-12-13T17:00:00Z", "2026-12-14T05:00:00Z"])
+        search(("DEN", "MCO"), [])                       # flies nonstop, but not today
+        later = {(o, d) for o, d, date in self.day_of_searches(260) if date == today}
+        self.assertIn(still, later)
+        self.assertFalse(later & {gone, ("DEN", "MCO")})
 
     def test_no_limit_gives_the_full_batch_again(self):
         self.office.update_settings({"searches_per_hour": 0})
@@ -1666,6 +1726,18 @@ class VisitorTests(OfficeCase):
         shown = {f["flight_number"] for f in self.office.cache.get_flights("DEN", day, max_age_minutes=600)}
         self.assertEqual(shown, {"F9 2", "F9 3", "F9 4"})             # gone, to come, and no usable time
         self.assertEqual(self.office.cache.scan_summary("DEN", day)["routes"], 1)      # it still counts as checked
+
+    def test_it_knows_which_cities_have_flights_to_show(self):
+        now, day = datetime.now(tz=timezone.utc), "2026-12-13"
+        later, gone = ((now + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ") for h in (3, -1))
+        for origin, dest, flights in (
+                ("DEN", "LAS", [{"departure_utc": later}, {"departure_utc": later}]), ("ATL", "LAS", [{"departure_utc": gone}]),
+                ("MCO", "LAX", [{"gowild_fare": 30.81, "departure_utc": later}]), ("LAS", "DEN", [])):
+            self.office.record_results("pc", [{"origin": origin, "destination": dest, "date": day, "status": "ok", "flights": [
+                {**flight(origin, dest, day, f"F9 {i}"), **extra} for i, extra in enumerate(flights)]}], seconds=5)
+        self.assertEqual(self.office.cache.cities_with_flights([day], 600, 16), {"DEN": {day: 2}})
+        self.assertEqual(self.office.cache.cities_with_flights([day], 600)["MCO"], {day: 1})       # with no fare cap
+        self.assertEqual(self.office.cache.cities_with_flights(["2026-12-20"], 600), {})
 
     def test_nothing_reloads_the_page_under_a_new_visitor(self):
         static = Path(config.APP_DIR) / "static"

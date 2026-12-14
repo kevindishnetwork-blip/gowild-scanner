@@ -158,7 +158,13 @@ and lets you choose a password. Forgot the password? Run `reset-password.bat`.
   evenly spaced. Frontier's site stops answering a scanner that asks too fast (at full
   speed it gave up after about 14 searches). Raise the limit on the Scanner page once a
   slower pace has held for a day; 0 means no limit. The same page shows the last 24 hours
-  hour by hour: searches, how many worked, and flights found.
+  hour by hour: searches, how many worked, and flights found. With a limit there is no
+  keeping up with every target, so each search goes where it is worth most: a city with
+  nothing to show for that day first, then every route in turn, popular ones three times as
+  often. In the evening tomorrow goes before today, and nothing is spent on a day whose
+  nonstops have all left.
+- **Never an empty page**: in a city with few or no flights the app shows the cities that do
+  have some, each one tap away, and opens on the day that has flights.
 - **$16 flights only**: the app shows a flight only when its GoWild fare is $16 or less.
   That is the nonstops: a GoWild seat on a nonstop costs about $15, and a trip with a
   layover costs $25 to $45 because each leg adds its own taxes. Flights abroad cost more

@@ -533,6 +533,9 @@
         const direct = sc.direct || { on: false };
         const finding = direct.on && direct.due > 0;    // one search in so many goes to finding out
         const useful = limit ? limit * (finding ? 1 - 1 / direct.every : 1) : 0;   // searches an hour left for the rest
+        // With a limit every route gets its turn, and a popular one three turns.
+        const others = tiers.wanted.searches + tiers.all.searches;
+        const lap = useful ? (3 * tiers.popular.searches + others) / (useful / 60) : 0;    // minutes
         const directBox = h('input', { type: 'checkbox', id: 'f-direct_only', checked: !!set.direct_only });
 
         const scopeName = 'f-scope';
@@ -552,7 +555,7 @@
             numberField('tabs', 'Searches running at once', 'at a time',
                         "More is faster, but makes it more likely that Frontier's site starts refusing searches."),
             numberField('searches_per_hour', "Search Frontier's site at most", 'times an hour',
-                        'Use 0 for no limit. With a limit the scanner does one search at a time, evenly spaced. The most overdue popular route goes first, and every third search goes to a city someone is looking at.'),
+                        'Use 0 for no limit. With a limit the scanner does one search at a time, evenly spaced. A city with nothing to show goes first, then every route gets its turn: popular ones come round three times as often. In the evening tomorrow goes before today.'),
             numberField('max_age_minutes', 'Stop showing a flight after', 'minutes without a fresh check',
                         'The app shows when each flight was last checked. Older ones than this are hidden.'),
             numberField('max_fare', 'Only show flights that cost', 'dollars or less',
@@ -611,12 +614,13 @@
                                measured ? 'searches, measured over the last hour' : 'estimate: about 6 searches a minute for each one running'),
                     limit ? [
                         tile('Each popular route', tiers.popular.searches
-                                 ? 'about every ' + span(tiers.popular.searches / (useful / 60))
+                                 ? 'about every ' + span(lap / 3)
                                  : direct.on ? 'none known yet' : 'none set',
                              finding ? 'at this limit, with one search in ' + n(direct.every) + ' going to finding nonstop routes'
                                      : 'how often it is checked at this limit'),
-                        tile('Everything else', 'waits',
-                             'popular routes and cities being looked at use the whole limit'),
+                        tile('Every other route', others ? 'about every ' + span(lap) : 'none',
+                             lap > set.max_age_minutes ? 'slower than flights stay in the app (' + span(set.max_age_minutes) + '), so some cities look empty'
+                                                       : 'fast enough to keep every city filled'),
                     ] : [
                         tile('Popular routes use', [n(Math.ceil(popularLoad)), h('small', null, ' a minute')],
                              'leaves about ' + n(Math.floor(leftForRest)) + ' a minute for everything else'),
